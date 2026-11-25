@@ -1,0 +1,3 @@
+- insert:
+    - id: sound-cues
+      name: '@local/sound-cues'
