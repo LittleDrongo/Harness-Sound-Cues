@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Sound cues",
-    "description": "Plays a soft two-note chime when a turn finishes and a firmer three-note cue when a confirmation, a plan review, an approval, or an agent question waits for you. Both cues are synthesized locally with the Web Audio API: the plugin ships no audio files, fetches nothing, and sends nothing. Subagent turns stay silent. Turn the plugin off in Plugins to silence it."
+    "title": "Harness tweaks",
+    "description": "A set of small Harness client tweaks: sound cues and sidebar auto-sort. Each behavior has a switch on the plugin page."
   }
 }

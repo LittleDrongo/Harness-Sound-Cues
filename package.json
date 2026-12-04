@@ -1,8 +1,8 @@
 {
-  "name": "@local/sound-cues",
-  "version": "1.0.0",
+  "name": "@local/harness-tweaks",
+  "version": "3.0.0",
   "private": true,
-  "description": "Soft chime when a turn finishes and a firmer cue when an approval, question, or confirmation waits for the user.",
+  "description": "A set of small Harness client tweaks: sound cues and recency auto-sort.",
   "type": "module",
   "exports": {
     ".": "./index.js",

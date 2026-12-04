@@ -1,9 +1,12 @@
 <svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <path d="M9.5 15H13.1L18.4 10.5C18.9 10.1 19.7 10.4 19.7 11.1V24.9C19.7 25.6 18.9 25.9 18.4 25.5L13.1 21H9.5C8.9 21 8.5 20.6 8.5 20V16C8.5 15.4 8.9 15 9.5 15Z" fill="url(#speaker)"/>
-  <path d="M22.6 14.1C23.9 15.1 24.7 16.5 24.7 18C24.7 19.5 23.9 20.9 22.6 21.9" stroke="#3F77D8" stroke-width="2.2" stroke-linecap="round"/>
-  <path d="M26 11.2C28.1 12.9 29.4 15.3 29.4 18C29.4 20.7 28.1 23.1 26 24.8" stroke="#67C7FE" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M8 11.5H12.5M18.5 11.5H28" stroke="url(#track)" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="15.5" cy="11.5" r="3" stroke="#67C7FE" stroke-width="2.4"/>
+  <path d="M8 18H20M26 18H28" stroke="url(#track)" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="23" cy="18" r="3" stroke="#3F77D8" stroke-width="2.4"/>
+  <path d="M8 24.5H9.5M15.5 24.5H28" stroke="url(#track)" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="12.5" cy="24.5" r="3" stroke="#67C7FE" stroke-width="2.4"/>
   <defs>
-    <linearGradient id="speaker" x1="9" y1="14" x2="20" y2="22" gradientUnits="userSpaceOnUse">
+    <linearGradient id="track" x1="8" y1="11" x2="28" y2="26" gradientUnits="userSpaceOnUse">
       <stop stop-color="#67C7FE"/>
       <stop offset="1" stop-color="#3F77D8"/>
     </linearGradient>
