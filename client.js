@@ -72,6 +72,39 @@ window.__ModuleLoader__.load({
     const ORDER_DEBOUNCE_MS = 220
     /** Locale namespace owned by this plugin. */
     const NS = 'harness-tweaks'
+    /** Loopback endpoint owned by the Host half for the control-frame switch. */
+    const CONTROL_FRAME_URL = 'http://127.0.0.1:51234/enabled'
+
+    /**
+     * Tell the Host half whether the control frame may show. The Desktop Host
+     * and the renderer do not share a settings object, so this one boolean is
+     * sent over loopback. A Web profile has no Host half listening; the failed
+     * request is ignored.
+     * @param enabled - the page's "Control frame" switch.
+     */
+    function sendControlFrame(enabled) {
+      if (typeof fetch !== 'function') return
+      let attempts = 0
+      const send = () => {
+        try {
+          void fetch(CONTROL_FRAME_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ enabled: enabled === true }),
+          }).then((response) => {
+            if (response.ok) return
+            throw new Error('HTTP ' + response.status)
+          }).catch(() => {
+            if (attempts >= 5) return
+            attempts += 1
+            setTimeout(send, 1000)
+          })
+        } catch {
+          // A missing Host half simply leaves the frame at its default.
+        }
+      }
+      send()
+    }
     /** Labels the sidebar uses for its manual order option, used only to hide that option. */
     const MANUAL_LABELS = new Set(['Manual', '手动排序', '手動', 'manuales', 'Manuel', 'Handbuch'])
     /** Labels the sidebar uses for its recency order option; identifies the view-options menu. */
@@ -84,6 +117,8 @@ window.__ModuleLoader__.load({
       en: {
         'sound.title': 'Sound cues',
         'sound.description': 'Chime when a turn finishes; play a firmer cue when an approval, a plan review, or a question waits for you.',
+        'frame.title': 'Control frame',
+        'frame.description': 'Show a frame around the screens while the agent is controlling the PC.',
         'autoWorkspaces.title': 'Auto-sort Workspaces',
         'autoWorkspaces.description': 'Move the Workspace with the most recently used Session to the top.',
         'autoSessions.title': 'Auto-sort Sessions',
@@ -93,6 +128,8 @@ window.__ModuleLoader__.load({
       ru: {
         'sound.title': 'Звуковые сигналы',
         'sound.description': 'Мягкий сигнал при завершении хода и более настойчивый — когда ждут подтверждения, проверки плана или ответа.',
+        'frame.title': 'Рамка управления',
+        'frame.description': 'Показывать рамку вокруг экранов, пока агент управляет ПК.',
         'autoWorkspaces.title': 'Автосортировка рабочих пространств',
         'autoWorkspaces.description': 'Поднимать пространство с самой новой сессией наверх.',
         'autoSessions.title': 'Автосортировка сессий',
@@ -102,6 +139,8 @@ window.__ModuleLoader__.load({
       zh: {
         'sound.title': '声音提示',
         'sound.description': '回合结束时播放提示音；等待确认、审阅计划或回答问题时播放更明显的提示音。',
+        'frame.title': '控制边框',
+        'frame.description': '代理操作电脑时在屏幕周围显示边框。',
         'autoWorkspaces.title': '自动排序工作空间',
         'autoWorkspaces.description': '将最近有会话使用的工作空间移到最前。',
         'autoSessions.title': '自动排序会话',
@@ -131,13 +170,14 @@ window.__ModuleLoader__.load({
      * @returns all switches, on unless explicitly turned off.
      */
     function readSettings() {
-      const fallback = { soundCues: true, autoWorkspaces: true, autoSessions: true }
+      const fallback = { soundCues: true, controlFrame: true, autoWorkspaces: true, autoSessions: true }
       try {
         const raw = localStorage.getItem(SETTINGS_KEY)
         if (raw === null || raw === '') return fallback
         const parsed = JSON.parse(raw)
         return {
           soundCues: parsed?.soundCues !== false,
+          controlFrame: parsed?.controlFrame !== false,
           autoWorkspaces: parsed?.autoWorkspaces !== false,
           autoSessions: parsed?.autoSessions !== false,
         }
@@ -155,6 +195,8 @@ window.__ModuleLoader__.load({
     function createSettingsStore() {
       let current = readSettings()
       const listeners = new Set()
+      sendControlFrame(current.controlFrame)
+      const syncTimer = setInterval(() => { sendControlFrame(current.controlFrame) }, 15_000)
       const notify = () => {
         for (const listener of [...listeners]) {
           try {
@@ -182,18 +224,22 @@ window.__ModuleLoader__.load({
           const next = { ...current, ...patch }
           if (
             next.soundCues === current.soundCues
+            && next.controlFrame === current.controlFrame
             && next.autoWorkspaces === current.autoWorkspaces
             && next.autoSessions === current.autoSessions
           ) return
+          const previous = current
           current = next
           try {
             localStorage.setItem(SETTINGS_KEY, JSON.stringify(current))
           } catch {
             // A blocked storage write keeps the in-memory value for this page.
           }
+          if (next.controlFrame !== previous.controlFrame) sendControlFrame(current.controlFrame)
           notify()
         },
         dispose() {
+          clearInterval(syncTimer)
           if (typeof window !== 'undefined') {
             window.removeEventListener('storage', onStorage)
           }
@@ -690,6 +736,12 @@ window.__ModuleLoader__.load({
             description: t('sound.description'),
             checked: current.soundCues,
             onChange: value => { settings.update({ soundCues: value }) },
+          }),
+          React.createElement(ToggleRow, {
+            title: t('frame.title'),
+            description: t('frame.description'),
+            checked: current.controlFrame,
+            onChange: value => { settings.update({ controlFrame: value }) },
           }),
           React.createElement(ToggleRow, {
             title: t('autoWorkspaces.title'),

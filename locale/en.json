@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Harness tweaks",
-    "description": "A set of small Harness client tweaks: sound cues and sidebar auto-sort. Each behavior has a switch on the plugin page."
+    "description": "A set of small Harness client tweaks: sound cues, sidebar auto-sort, and a control frame while the agent drives the PC. The switches live on the plugin page."
   }
 }
