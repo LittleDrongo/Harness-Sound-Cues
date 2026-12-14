@@ -2148,6 +2148,9 @@ window.__ModuleLoader__.load({
 
     // ---- Git chat toolbar ------------------------------------------------
 
+    /** Toolbar placement while no tab strip is present. */
+    const GIT_PLACEMENT_IDLE = { pinned: false, top: 0, right: 0, compact: false }
+
     /** CSS for the header Git split button and its portaled popover. */
     const GIT_TOOLBAR_CSS = `
       .ht-git {
@@ -2163,6 +2166,7 @@ window.__ModuleLoader__.load({
         line-height: 18px;
         white-space: nowrap;
       }
+      .ht-git-slot { display: contents; }
       .ht-git-main,
       .ht-git-arrow {
         display: inline-flex;
@@ -2234,6 +2238,8 @@ window.__ModuleLoader__.load({
         .ht-git-label { display: none; }
         .ht-git-main { padding: 0 6px; }
       }
+      .ht-git[data-compact='true'] .ht-git-label { display: none; }
+      .ht-git[data-compact='true'] .ht-git-main { padding: 0 6px; }
       .ht-git-popover {
         position: fixed;
         z-index: 1000;
@@ -2244,7 +2250,9 @@ window.__ModuleLoader__.load({
         overflow: auto;
         border: 0.5px solid var(--dsw-alias-border-l2);
         border-radius: var(--dsw-radius-lg);
-        background: var(--dsw-alias-bg-overlay);
+        background: var(--dsw-menu-surface-fill, var(--dsw-alias-bg-overlay));
+        -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter, none);
+        backdrop-filter: var(--dsw-menu-backdrop-filter, none);
         color: var(--dsw-alias-label-primary);
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
         box-shadow: 0 8px 24px color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
@@ -2518,7 +2526,9 @@ window.__ModuleLoader__.load({
         padding: 8px 10px;
         border: 0.5px solid var(--dsw-alias-state-error-primary);
         border-radius: var(--dsw-radius-md);
-        background: var(--dsw-alias-bg-overlay);
+        background: var(--dsw-menu-surface-fill, var(--dsw-alias-bg-overlay));
+        -webkit-backdrop-filter: var(--dsw-menu-backdrop-filter, none);
+        backdrop-filter: var(--dsw-menu-backdrop-filter, none);
         color: var(--dsw-alias-label-primary);
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
         box-shadow: 0 8px 24px color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
@@ -2837,7 +2847,9 @@ window.__ModuleLoader__.load({
         const [sending, setSending] = React.useState(null)
         const [sendError, setSendError] = React.useState(null)
         const [branches, setBranches] = React.useState({ loading: false, error: null, repo: null, branches: [] })
+        const [placement, setPlacement] = React.useState(GIT_PLACEMENT_IDLE)
         const rootRef = React.useRef(null)
+        const slotRef = React.useRef(null)
         const menuRef = React.useRef(null)
         const arrowRef = React.useRef(null)
         const inputRef = React.useRef(null)
@@ -2858,6 +2870,48 @@ window.__ModuleLoader__.load({
           const top = rect.bottom + 6
           const maxHeight = Math.max(160, window.innerHeight - top - 12)
           return { top, left, width, maxHeight }
+        }, [])
+
+        /**
+         * Anchor the split button to the right end of the Session's view-tab
+         * row. The row has no public extension slot, so the trigger is moved to
+         * the document portal and overlaid there; without a tab strip it stays
+         * in the normal utilities flow.
+         */
+        const syncPlacement = React.useCallback(() => {
+          const slot = slotRef.current
+          const header = slot === null ? null : slot.closest('header')
+          const trigger = rootRef.current
+          if (header === null || trigger === null) {
+            setPlacement(previous => (previous.pinned ? GIT_PLACEMENT_IDLE : previous))
+            return
+          }
+          const tabList = header.querySelector('[data-conversation-tabs]')
+          const row = tabList === null ? null : tabList.parentElement
+          if (tabList === null || row === null) {
+            setPlacement(previous => (previous.pinned ? GIT_PLACEMENT_IDLE : previous))
+            return
+          }
+          const rowRect = row.getBoundingClientRect()
+          const firstTab = tabList.querySelector('[role="tab"]')
+          const tabRect = firstTab === null ? tabList.getBoundingClientRect() : firstTab.getBoundingClientRect()
+          if (rowRect.width <= 0 || rowRect.height <= 0 || tabRect.height <= 0) {
+            setPlacement(previous => (previous.pinned ? GIT_PLACEMENT_IDLE : previous))
+            return
+          }
+          const triggerHeight = trigger.getBoundingClientRect().height || 26
+          const top = tabRect.top + tabRect.height / 2 - triggerHeight / 2
+          const right = Math.max(0, document.documentElement.clientWidth - rowRect.right)
+          const compact = rowRect.width < 540
+          setPlacement(previous => {
+            if (
+              previous.pinned
+              && Math.abs(previous.top - top) < 0.5
+              && Math.abs(previous.right - right) < 0.5
+              && previous.compact === compact
+            ) return previous
+            return { pinned: true, top, right, compact }
+          })
         }, [])
 
         /** Drop a pending branch request when the menu leaves or the directory changes. */
@@ -3016,11 +3070,17 @@ window.__ModuleLoader__.load({
           place()
           window.addEventListener('resize', place)
           window.addEventListener('scroll', place, true)
+          let observer = null
+          if (typeof ResizeObserver === 'function' && rootRef.current !== null) {
+            observer = new ResizeObserver(() => { place() })
+            observer.observe(rootRef.current)
+          }
           return () => {
+            if (observer !== null) observer.disconnect()
             window.removeEventListener('resize', place)
             window.removeEventListener('scroll', place, true)
           }
-        }, [open, measure])
+        }, [open, measure, placement.pinned, placement.top, placement.right, placement.compact])
 
         React.useEffect(() => {
           if (!open) return undefined
@@ -3103,7 +3163,30 @@ window.__ModuleLoader__.load({
           if (!hidden) return
           setOpen(false)
           setPosition(null)
+          setPlacement(previous => (previous.pinned ? GIT_PLACEMENT_IDLE : previous))
         }, [hidden])
+
+        React.useLayoutEffect(() => {
+          if (hidden) return undefined
+          const slot = slotRef.current
+          if (slot === null) return undefined
+          const header = slot.closest('header')
+          syncPlacement()
+          if (header === null) return undefined
+          let observer = null
+          if (typeof ResizeObserver === 'function') {
+            observer = new ResizeObserver(() => { syncPlacement() })
+            observer.observe(header)
+          }
+          const onViewport = () => { syncPlacement() }
+          window.addEventListener('resize', onViewport)
+          window.addEventListener('scroll', onViewport, { passive: true })
+          return () => {
+            if (observer !== null) observer.disconnect()
+            window.removeEventListener('resize', onViewport)
+            window.removeEventListener('scroll', onViewport)
+          }
+        }, [hidden, sessionId, syncPlacement])
 
         if (hidden) return null
 
@@ -3397,19 +3480,23 @@ window.__ModuleLoader__.load({
               },
           }, sendError.message))
         }
-        const overlayNode = overlay.length === 0
-          ? null
-          : DocumentPortal !== null
-            ? React.createElement(DocumentPortal, null, ...overlay)
-            : React.createElement(React.Fragment, null, ...overlay)
-
         const trigger = React.createElement('div', {
+          key: 'trigger',
           ref: rootRef,
           className: 'ht-git',
           role: 'group',
           'aria-label': t('git.title'),
           'data-open': open ? 'true' : 'false',
           'data-harness-tweaks-git': '',
+          'data-compact': placement.pinned && placement.compact ? 'true' : undefined,
+          style: placement.pinned
+            ? {
+              position: 'fixed',
+              top: placement.top,
+              right: placement.right,
+              zIndex: 5,
+            }
+            : undefined,
         },
         React.createElement('button', {
           type: 'button',
@@ -3453,9 +3540,20 @@ window.__ModuleLoader__.load({
           },
         }, React.createElement(ChevronGlyph, { direction: 'down', size: 12 })))
 
+        if (placement.pinned) overlay.unshift(trigger)
+        const overlayNode = overlay.length === 0
+          ? null
+          : DocumentPortal !== null
+            ? React.createElement(DocumentPortal, null, ...overlay)
+            : React.createElement(React.Fragment, null, ...overlay)
+
         return React.createElement(React.Fragment, null,
           React.createElement('style', { key: 'style' }, GIT_TOOLBAR_CSS),
-          trigger,
+          React.createElement('span', {
+            key: 'slot',
+            ref: slotRef,
+            className: 'ht-git-slot',
+          }, placement.pinned ? null : trigger),
           overlayNode)
       }
     }
