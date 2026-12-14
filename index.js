@@ -1,8 +1,10 @@
 /**
  * Harness tweaks — host half.
  *
- * The browser half owns the sound cues and the sidebar order. This half runs
- * only in the Desktop app and draws a screen-wide "agent control" frame while
+ * The browser half owns the sound cues, the sidebar order, the Workspace
+ * search results, and the MCP server quick-view panel. Every profile also
+ * exposes an authenticated GET route that summarizes MCP servers to that panel.
+ * The Desktop app additionally draws a screen-wide "agent control" frame while
  * a GUI-driving `pwsh`/`bash` tool call is running: mouse, keyboard, window
  * moves, screenshots, and similar commands. The frame is a separate topmost,
  * click-through PowerShell window so it covers every monitor instead of only
@@ -11,6 +13,11 @@
  * Detection is event-based: the Host sees every durable `session/event`, so a
  * matching `tool/call` starts the frame and its `tool/result` ends it. Nothing
  * polls processes and nothing reads the conversation.
+ *
+ * The same-origin API also serves a read-only Git summary for the chat header's
+ * Git action toolbar: branch, dirty state, commits absent from origin, and the
+ * local/origin branch roster. Those commands are sent to the current session
+ * as prompts and executed by the agent; this Host module only inspects Git.
  *
  * The plugin page's "Control frame" switch reaches this half over a tiny
  * loopback HTTP endpoint, because the Desktop renderer and the Host do not
@@ -22,6 +29,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readGitBranches, readGitStatus } from './git.js'
 
 /** Overlay renderer shipped beside this host half. */
 const FRAME_SCRIPT = fileURLToPath(new URL('./indicator/control-frame.ps1', import.meta.url))
@@ -33,30 +41,309 @@ const CONTROL_TOOLS = new Set(['pwsh', 'powershell', 'bash'])
 const GUI_PATTERN = /(?:mouse_event|keybd_event|SetCursorPos|SendKeys|SetForegroundWindow|SetWindowPos|ShowWindow|PrintWindow|CopyFromScreen|GetCursorPos|PostMessage|WM_LBUTTON|WScript\.Shell|user32\.dll|BlockInput|ClipCursor|SetCursorClip)/i
 /** Keep the frame up briefly between back-to-back control calls, in milliseconds. */
 const HIDE_DELAY_MS = 500
+/** Time the preview stays translucent after the warning, in milliseconds. */
+const PREVIEW_CONTROL_MS = 1500
+/** Default warning lead, in seconds. */
+const DEFAULT_WARNING_SECONDS = 2
+/** Upper bound for the warning lead, in seconds. */
+const MAX_WARNING_SECONDS = 10
 /** Restart delay after an unexpected overlay exit, in milliseconds. */
 const RESTART_DELAY_MS = 5000
+/** Same-origin API route the browser half uses to read the MCP server inventory. */
+const MCP_INVENTORY_PATH = '/api/harness-tweaks/mcp-servers'
+/** Same-origin API route the browser half uses for Git status and branches. */
+const GIT_STATUS_PATH = '/api/harness-tweaks/git'
+/** Loader modules that each describe one MCP server. */
+const MCP_CLIENT_MODULE = '@deepseek-ai/dsh-mcp-client'
+const MCP_SERVER_ROW_MODULE = '@deepseek-ai/dsh-mcp-manager/server'
+/** Cordis Fiber states, mirrored here so the Host half needs no runtime import. */
+const FIBER_PENDING = 0
+const FIBER_LOADING = 1
+const FIBER_ACTIVE = 2
+const FIBER_FAILED = 3
+
+/** Whether a value is a plain object. */
+function isRecord(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Read one string field without trusting its shape. */
+function stringValue(value) {
+  return typeof value === 'string' ? value : ''
+}
+
+/** Read one Loader entry's config object. */
+function entryConfig(entry) {
+  return isRecord(entry?.options?.config) ? entry.options.config : undefined
+}
+
+/** Hide URL credentials and query parameters before a target reaches the UI. */
+function visibleUrl(value) {
+  if (value === '') return ''
+  try {
+    const url = new URL(value)
+    url.username = ''
+    url.password = ''
+    url.search = ''
+    url.hash = ''
+    return url.toString()
+  } catch {
+    const cut = value.search(/[?#]/)
+    return cut === -1 ? value : value.slice(0, cut)
+  }
+}
+
+/** Describe the transport and display target of one MCP client config. */
+function mcpTargetOf(config) {
+  if (!isRecord(config)) return { transport: 'unknown', target: '' }
+  if (config.transport === 'stdio') return { transport: 'stdio', target: stringValue(config.command) }
+  if (config.transport === 'streamable-http') {
+    return { transport: 'streamable-http', target: visibleUrl(stringValue(config.url)) }
+  }
+  return { transport: 'unknown', target: '' }
+}
+
+/** Resolve the server name a Loader entry registers. */
+function mcpNameOf(entry, config) {
+  return stringValue(config?.serverName) || stringValue(entry?.id) || 'mcp-server'
+}
+
+/** Read the numeric Cordis Fiber state when one exists. */
+function fiberPhaseOf(entry) {
+  const phase = entry?.fiber?.state
+  return typeof phase === 'number' ? phase : undefined
+}
+
+/** Read a failed entry's diagnostic, never letting one entry abort the inventory. */
+async function failureOf(entry) {
+  if (fiberPhaseOf(entry) !== FIBER_FAILED) return ''
+  try {
+    await entry.fiber.await()
+    return ''
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
+  }
+}
+
+/**
+ * Give a standalone MCP client entry the same status vocabulary the manager
+ * uses. Direct mcp-client rows do not expose their connection supervisor, so
+ * an active row is reported as running with its live connection state marked
+ * unknown, and a failed one keeps its diagnostic. The package keeps that state
+ * in a private WeakMap and does not export a lookup, so this cannot be read
+ * from outside; guessing from registered tools would be stale during reconnect.
+ */
+async function directEntryStatus(entry) {
+  if (entry?.disabled === true) return { status: { state: 'disabled' }, tools: null }
+  const phase = fiberPhaseOf(entry)
+  if (phase === FIBER_FAILED) {
+    const lastError = await failureOf(entry)
+    return { status: { state: 'failed', reason: 'startup', ...(lastError === '' ? {} : { lastError }) }, tools: null }
+  }
+  if (phase === FIBER_ACTIVE) {
+    return { status: { state: 'running', statusUnknown: true }, tools: null }
+  }
+  if (phase === FIBER_PENDING || phase === FIBER_LOADING) {
+    return { status: { state: 'connecting', attempt: 0 }, tools: null }
+  }
+  return { status: { state: 'closed', result: { closeConfirmed: true } }, tools: null }
+}
+
+/**
+ * Collect every MCP server this Host knows about:
+ * - manager entries (configured manager servers and plugin-registered ones),
+ * - standalone `dsh-mcp-manager/server` rows, including disabled ones,
+ * - direct `dsh-mcp-client` entries, which bypass the manager.
+ * Secrets (headers, env, OAuth data) never leave the Host.
+ */
+async function collectMcpServers(scope) {
+  const loader = scope.get('loader')
+  const entries = typeof loader?.entries === 'function' ? [...loader.entries()] : []
+  const clientEntries = []
+  const serverRows = []
+  const metadata = new Map()
+  for (const entry of entries) {
+    const moduleName = entry?.options?.name
+    if (moduleName === MCP_CLIENT_MODULE) clientEntries.push(entry)
+    else if (moduleName === MCP_SERVER_ROW_MODULE) serverRows.push(entry)
+  }
+
+  // Manager-configured entries keep their transport data in the manager's config.
+  try {
+    const configured = scope.mcpManager?.config?.servers?.get?.()
+    if (isRecord(configured)) {
+      for (const [name, config] of Object.entries(configured)) {
+        if (isRecord(config)) metadata.set(name, mcpTargetOf(config))
+      }
+    }
+  } catch {
+    // The manager may still be reconciling; its list below remains authoritative.
+  }
+  for (const entry of serverRows) {
+    metadata.set(mcpNameOf(entry, entryConfig(entry)), mcpTargetOf(entryConfig(entry)))
+  }
+
+  const servers = []
+  const managerNames = new Set()
+  let managerList = []
+  try {
+    const listed = scope.mcpManager?.list?.()
+    managerList = Array.isArray(listed) ? listed : []
+  } catch {
+    managerList = []
+  }
+  for (const record of managerList) {
+    if (!isRecord(record) || typeof record.name !== 'string') continue
+    managerNames.add(record.name)
+    const meta = metadata.get(record.name)
+    const status = isRecord(record.status) ? record.status : { state: 'unknown' }
+    servers.push({
+      id: 'manager:' + record.name,
+      name: record.name,
+      source: 'manager',
+      enabled: status.state !== 'disabled',
+      transport: meta?.transport ?? 'unknown',
+      target: meta?.target ?? '',
+      tools: typeof status.toolCount === 'number' ? status.toolCount : null,
+      status,
+    })
+  }
+
+  const seenRows = new Set()
+  for (const entry of serverRows) {
+    const config = entryConfig(entry)
+    const name = mcpNameOf(entry, config)
+    if (managerNames.has(name) || seenRows.has(name)) continue
+    seenRows.add(name)
+    const meta = mcpTargetOf(config)
+    const direct = await directEntryStatus(entry)
+    servers.push({
+      id: 'row:' + String(entry?.id ?? name),
+      name,
+      source: 'manager',
+      enabled: entry?.disabled !== true,
+      transport: meta.transport,
+      target: meta.target,
+      tools: direct.tools,
+      status: direct.status,
+    })
+  }
+
+  for (const entry of clientEntries) {
+    const config = entryConfig(entry)
+    const name = mcpNameOf(entry, config)
+    const meta = mcpTargetOf(config)
+    const direct = await directEntryStatus(entry)
+    servers.push({
+      id: 'client:' + String(entry?.id ?? name),
+      name,
+      source: 'client',
+      enabled: entry?.disabled !== true,
+      transport: meta.transport,
+      target: meta.target,
+      tools: direct.tools,
+      status: direct.status,
+    })
+  }
+
+  servers.sort((left, right) => left.name.localeCompare(right.name) || left.source.localeCompare(right.source))
+  return { servers, at: Date.now() }
+}
+
+/** Reply with one no-store JSON document. */
+function jsonResponse(value, status = 200) {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  })
+}
+
+/**
+ * Register the authenticated same-origin inventory route. Connection admits
+ * only the owner Peer, so unrelated browser pages cannot read the list.
+ */
+function registerMcpInventory(ctx) {
+  ctx.inject(['connection', 'mcpManager', 'loader'], (scope) => {
+    scope.effect(() => scope.connection.fetch.register({
+      path: MCP_INVENTORY_PATH,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async () => {
+        try {
+          return jsonResponse(await collectMcpServers(scope))
+        } catch (error) {
+          console.warn('[harness-tweaks] MCP server inventory failed:', error)
+          return jsonResponse({ error: 'mcp inventory failed' }, 500)
+        }
+      },
+    }), 'harness-tweaks: MCP server inventory')
+  })
+}
+
+/**
+ * Register the authenticated same-origin Git inspection route used by the
+ * chat toolbar. `cwd` is validated by the Git module; no file contents leave
+ * the Host. `branches=1` adds the Switch menu roster.
+ */
+function registerGitStatus(ctx) {
+  ctx.inject(['connection'], (scope) => {
+    scope.effect(() => scope.connection.fetch.register({
+      path: GIT_STATUS_PATH,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        try {
+          const url = new URL(request.url, 'http://127.0.0.1')
+          const cwd = url.searchParams.get('cwd') ?? ''
+          const result = url.searchParams.get('branches') === '1'
+            ? await readGitBranches(cwd)
+            : await readGitStatus(cwd)
+          return jsonResponse(result)
+        } catch (error) {
+          console.warn('[harness-tweaks] Git inspection failed:', error)
+          return jsonResponse({
+            available: true,
+            repo: false,
+            error: 'git-inspection-failed',
+            generatedAt: Date.now(),
+          }, 500)
+        }
+      },
+    }), 'harness-tweaks: Git status')
+  })
+}
 
 /**
  * Start the desktop control frame and connect it to Session tool events.
  * @param ctx - Host root context.
  */
 export function apply(ctx) {
+  registerMcpInventory(ctx)
+  registerGitStatus(ctx)
+
   const desktop = process.platform === 'win32'
     && (process.versions.electron !== undefined || process.env.DSH_PROFILE === 'desktop')
   if (!desktop) return
 
   const stateFile = join(tmpdir(), `harness-tweaks-control-frame-${process.pid}.state`)
+  const styleFile = join(tmpdir(), `harness-tweaks-control-frame-${process.pid}.style`)
   const activeCalls = new Set()
   let child = null
   let hideTimer = null
   let restartTimer = null
+  let previewTimer = null
   let controlServer = null
   let controlFrameEnabled = true
+  let frameThickness = 4
+  let frameColor = '#FF3B30'
+  let frameWarningSeconds = DEFAULT_WARNING_SECONDS
+  let frameMode = 'hide'
   let lastControlSync = 0
   let disposed = false
 
   /** Write the overlay's tiny state file; failures never break the Host. */
   const writeState = (value) => {
+    frameMode = value
     try {
       writeFileSync(stateFile, value, 'utf8')
     } catch (error) {
@@ -64,15 +351,92 @@ export function apply(ctx) {
     }
   }
 
-  /** Show the frame and cancel a pending hide. */
+  /** Write the overlay's style file; it repaints when the content changes. */
+  const writeStyle = () => {
+    try {
+      writeFileSync(styleFile, `thickness=${frameThickness}\ncolor=${frameColor}\n`, 'utf8')
+    } catch (error) {
+      console.warn('[harness-tweaks] control frame style write failed:', error)
+    }
+  }
+
+  /** Cancel a pending preview hide. */
+  const clearPreview = () => {
+    if (previewTimer !== null) {
+      clearTimeout(previewTimer)
+      previewTimer = null
+    }
+  }
+
+  /** Show the control frame (semi-transparent) and cancel pending hides. */
   const showFrame = () => {
     if (!controlFrameEnabled) return
+    clearPreview()
     if (hideTimer !== null) {
       clearTimeout(hideTimer)
       hideTimer = null
     }
-    writeState('show')
+    writeState('control')
   }
+
+  /** Show the bright warning frame. */
+  const warnFrame = () => {
+    if (!controlFrameEnabled) return
+    clearPreview()
+    if (hideTimer !== null) {
+      clearTimeout(hideTimer)
+      hideTimer = null
+    }
+    writeState('warning')
+  }
+
+  /** Show a short warning, then the translucent control frame, for the page. */
+  const previewFrame = () => {
+    if (!controlFrameEnabled) return
+    clearPreview()
+    if (hideTimer !== null) {
+      clearTimeout(hideTimer)
+      hideTimer = null
+    }
+    writeState('warning')
+    const showControl = () => {
+      if (!controlFrameEnabled) return
+      writeState('control')
+      previewTimer = setTimeout(() => {
+        previewTimer = null
+        if (activeCalls.size === 0) writeState('hide')
+      }, PREVIEW_CONTROL_MS)
+    }
+    if (frameWarningSeconds > 0) {
+      previewTimer = setTimeout(() => {
+        previewTimer = null
+        showControl()
+      }, frameWarningSeconds * 1000)
+    } else {
+      showControl()
+    }
+  }
+
+  /**
+   * Wait for the configured warning lead while observing caller cancellation.
+   * @param signal - the tool call's cancellation signal.
+   * @returns a promise settled by the delay or cancellation.
+   */
+  const waitForWarning = (signal) => new Promise((resolve) => {
+    const milliseconds = Math.max(0, frameWarningSeconds) * 1000
+    if (milliseconds === 0) {
+      resolve()
+      return
+    }
+    let timer = null
+    const finish = () => {
+      if (timer !== null) clearTimeout(timer)
+      try { signal?.removeEventListener('abort', finish) } catch { /* already gone */ }
+      resolve()
+    }
+    timer = setTimeout(finish, milliseconds)
+    try { signal?.addEventListener('abort', finish, { once: true }) } catch { /* no signal */ }
+  })
 
   /** Hide after the last matching call finishes, with a small debounce. */
   const hideSoon = () => {
@@ -99,6 +463,8 @@ export function apply(ctx) {
           String(process.pid),
           '-StateFile',
           stateFile,
+          '-StyleFile',
+          styleFile,
         ],
         { windowsHide: true, stdio: 'ignore' },
       )
@@ -150,6 +516,10 @@ export function apply(ctx) {
       replyJson(response, 200, {
         enabled: controlFrameEnabled,
         active: activeCalls.size,
+        thickness: frameThickness,
+        color: frameColor,
+        warningSeconds: frameWarningSeconds,
+        mode: frameMode,
         lastSync: lastControlSync,
       })
       return
@@ -167,20 +537,41 @@ export function apply(ctx) {
       if (body.length > 2048) request.destroy()
     })
     request.on('end', () => {
-      let enabled
+      let payload
       try {
-        enabled = JSON.parse(body)?.enabled !== false
+        payload = JSON.parse(body)
       } catch {
         replyJson(response, 400, { error: 'invalid json' })
         return
       }
+      const enabled = payload?.enabled !== false
+      if (typeof payload?.thickness === 'number' && Number.isFinite(payload.thickness)) {
+        frameThickness = Math.min(16, Math.max(1, Math.round(payload.thickness)))
+      }
+      if (typeof payload?.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(payload.color)) {
+        frameColor = payload.color
+      }
+      if (typeof payload?.warningSeconds === 'number' && Number.isFinite(payload.warningSeconds)) {
+        frameWarningSeconds = Math.min(MAX_WARNING_SECONDS, Math.max(0, Math.round(payload.warningSeconds)))
+      }
       controlFrameEnabled = enabled
       lastControlSync = Date.now()
-      if (!enabled) writeState('hide')
-      else if (activeCalls.size > 0) showFrame()
+      writeStyle()
+      if (!enabled) {
+        clearPreview()
+        writeState('hide')
+      } else if (payload?.preview === true) {
+        previewFrame()
+      } else if (activeCalls.size > 0) {
+        showFrame()
+      }
       replyJson(response, 200, {
         enabled: controlFrameEnabled,
         active: activeCalls.size,
+        thickness: frameThickness,
+        color: frameColor,
+        warningSeconds: frameWarningSeconds,
+        mode: frameMode,
         lastSync: lastControlSync,
       })
     })
@@ -201,22 +592,65 @@ export function apply(ctx) {
   }
 
   /**
-   * Match one tool call against the desktop-control patterns.
+   * Read a tool command from either the durable event's JSON string or the
+   * pre-execute pipeline's parsed object.
+   * @param value - raw arguments.
+   * @returns the command text, or an empty string.
+   */
+  const commandOf = (value) => {
+    if (typeof value === 'string') {
+      try {
+        const parsed = JSON.parse(value)
+        if (typeof parsed?.command === 'string') return parsed.command
+        if (typeof parsed?.script === 'string') return parsed.script
+      } catch {
+        // A malformed or non-JSON argument still gets the raw text check.
+      }
+      return value
+    }
+    if (value !== null && typeof value === 'object') {
+      if (typeof value.command === 'string') return value.command
+      if (typeof value.script === 'string') return value.script
+      try { return JSON.stringify(value) } catch { return '' }
+    }
+    return ''
+  }
+
+  /**
+   * Match one durable `tool/call` payload against the desktop-control patterns.
    * @param data - `tool/call` payload.
    * @returns true when the frame should stay up.
    */
   const isControlCall = (data) => {
     if (data === null || typeof data !== 'object' || !CONTROL_TOOLS.has(data.name)) return false
-    const raw = typeof data.arguments === 'string' ? data.arguments : ''
-    let command = raw
-    try {
-      const parsed = JSON.parse(raw)
-      if (typeof parsed?.command === 'string') command = parsed.command
-      else if (typeof parsed?.script === 'string') command = parsed.script
-    } catch {
-      // A malformed or non-JSON argument still gets the raw text check.
+    return GUI_PATTERN.test(commandOf(data.arguments))
+  }
+
+  /**
+   * Match one pre-execute execution against the desktop-control patterns.
+   * @param exec - pending tool execution.
+   * @returns true when the call will control the desktop.
+   */
+  const isControlExecution = (exec) => {
+    if (exec === null || typeof exec !== 'object' || !CONTROL_TOOLS.has(exec.name)) return false
+    return GUI_PATTERN.test(commandOf(exec.arguments))
+  }
+
+  /** Show the bright warning and delay the actual control by the configured lead. */
+  const onPreExecute = async (exec, next) => {
+    if (!controlFrameEnabled || !isControlExecution(exec)) return next()
+    if (frameWarningSeconds > 0) {
+      warnFrame()
+      await waitForWarning(exec?.signal)
+      if (exec?.signal?.aborted) {
+        writeState('hide')
+        return next()
+      }
     }
-    return GUI_PATTERN.test(command)
+    showFrame()
+    const decision = await next()
+    if (decision?.kind !== 'allow') writeState('hide')
+    return decision
   }
 
   /** Follow durable Session events; tool calls and results bracket the frame. */
@@ -241,21 +675,26 @@ export function apply(ctx) {
 
   ctx.effect(() => {
     writeState('hide')
+    writeStyle()
     startFrame()
     startControlServer()
     const stopEvents = ctx.on('session/event', onSessionEvent)
+    const stopPreExecute = ctx.on('tools/pre-execute', onPreExecute)
     return () => {
       disposed = true
       if (hideTimer !== null) clearTimeout(hideTimer)
       if (restartTimer !== null) clearTimeout(restartTimer)
+      clearPreview()
       hideTimer = null
       restartTimer = null
       try { stopEvents() } catch { /* already released */ }
+      try { stopPreExecute() } catch { /* already released */ }
       writeState('hide')
       try { child?.kill() } catch { /* already gone */ }
       try { controlServer?.close() } catch { /* already closed */ }
       controlServer = null
       try { unlinkSync(stateFile) } catch { /* already removed */ }
+      try { unlinkSync(styleFile) } catch { /* already removed */ }
     }
   }, 'harness-tweaks: desktop control frame')
 }

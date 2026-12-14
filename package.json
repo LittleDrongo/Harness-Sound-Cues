@@ -1,8 +1,8 @@
 {
   "name": "@local/harness-tweaks",
-  "version": "3.1.0",
+  "version": "3.7.0",
   "private": true,
-  "description": "A set of small Harness client tweaks: sound cues, recency auto-sort, and an agent-control frame.",
+  "description": "A set of small Harness client tweaks: sound cues, recency auto-sort, Workspace search results, an MCP server quick-view panel, an agent-control frame, and a Git action toolbar in the chat header.",
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -12,6 +12,7 @@
   },
   "files": [
     "index.js",
+    "git.js",
     "client.js",
     "indicator/control-frame.ps1",
     "cordis.patch.yml",
@@ -24,7 +25,10 @@
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-session"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-session-status"
+      ]
     }
   }
 }

@@ -1,6 +1,7 @@
 param(
     [int]$ParentPid = 0,
     [string]$StateFile = "$env:TEMP\harness-tweaks-control-frame.state",
+    [string]$StyleFile = "$env:TEMP\harness-tweaks-control-frame.style",
     [int]$Thickness = 4,
     [string]$Color = '#FF3B30'
 )
@@ -38,7 +39,9 @@ public static class HarnessFrameNative
 '@
 
 $virtual = [System.Windows.Forms.SystemInformation]::VirtualScreen
-$borderColor = [System.Drawing.ColorTranslator]::FromHtml($Color)
+$script:borderThickness = [Math]::Min(16, [Math]::Max(1, $Thickness))
+$script:borderHex = $Color
+$script:borderColor = [System.Drawing.ColorTranslator]::FromHtml($Color)
 
 $form = New-Object System.Windows.Forms.Form
 $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
@@ -71,16 +74,16 @@ $form.Add_Paint({
     $graphics = $eventArgs.Graphics
     $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
 
-    $pen = New-Object System.Drawing.Pen($borderColor, $Thickness)
+    $pen = New-Object System.Drawing.Pen($script:borderColor, $script:borderThickness)
     try {
         foreach ($screen in [System.Windows.Forms.Screen]::AllScreens) {
             $bounds = $screen.Bounds
-            $inset = [int]($Thickness / 2)
+            $inset = [int]($script:borderThickness / 2)
             $rectangle = New-Object System.Drawing.Rectangle(
                 (($bounds.X - $virtual.X) + $inset),
                 (($bounds.Y - $virtual.Y) + $inset),
-                ($bounds.Width - $Thickness),
-                ($bounds.Height - $Thickness))
+                ($bounds.Width - $script:borderThickness),
+                ($bounds.Height - $script:borderThickness))
             $graphics.DrawRectangle($pen, $rectangle)
         }
     }
@@ -112,10 +115,45 @@ $stateTimer.Add_Tick({
         $value = ''
     }
 
+    $newThickness = $script:borderThickness
+    $newHex = $script:borderHex
+    try {
+        if (Test-Path -LiteralPath $StyleFile) {
+            foreach ($line in [System.IO.File]::ReadAllLines($StyleFile)) {
+                if ($line -match '^\s*thickness\s*=\s*(\d+)\s*$') {
+                    $candidate = [int]$Matches[1]
+                    if ($candidate -ge 1 -and $candidate -le 16) {
+                        $newThickness = $candidate
+                    }
+                }
+                elseif ($line -match '^\s*color\s*=\s*(#[0-9a-fA-F]{6})\s*$') {
+                    $newHex = $Matches[1]
+                }
+            }
+        }
+    }
+    catch {
+    }
+    if ($newThickness -ne $script:borderThickness -or $newHex -ne $script:borderHex) {
+        $script:borderThickness = $newThickness
+        $script:borderHex = $newHex
+        $script:borderColor = [System.Drawing.ColorTranslator]::FromHtml($newHex)
+        if ($form.Visible) {
+            $form.Invalidate()
+        }
+    }
+
     if ($value -eq 'show') {
+        $value = 'control'
+    }
+
+    if ($value -eq 'warning' -or $value -eq 'control') {
+        $targetOpacity = if ($value -eq 'warning') { 1.0 } else { 0.45 }
         if (-not $form.Visible) {
+            $form.Opacity = $targetOpacity
             $form.Show()
             Set-OverlayStyles
+            $form.Opacity = $targetOpacity
             [HarnessFrameNative]::SetWindowPos(
                 $form.Handle,
                 [IntPtr](-1),
@@ -124,6 +162,9 @@ $stateTimer.Add_Tick({
                 0,
                 0,
                 0x0001 -bor 0x0002 -bor 0x0010) | Out-Null
+        }
+        elseif ([Math]::Abs($form.Opacity - $targetOpacity) -gt 0.01) {
+            $form.Opacity = $targetOpacity
         }
     }
     elseif ($form.Visible) {
