@@ -1,11 +1,12 @@
 /**
- * Read-only Git inspection for the browser's chat toolbar.
+ * Git inspection and simple direct actions for the browser's chat toolbar.
  *
  * The Web page only knows the Session's working directory. This module answers
- * two questions from the Host side: is the current work tree dirty or ahead of
- * origin, and which local/origin branches can the Switch menu offer? Git is
- * invoked directly (never through a shell), arguments are fixed, and the
- * browser never receives file contents or command output beyond the summary.
+ * read questions (dirty/ahead, origin, branches) and executes the fixed set of
+ * non-commit Git actions directly on the Host. Commit actions remain agent
+ * prompts so the model can write the commit message. Git is invoked directly
+ * (never through a shell), arguments are fixed or validated, and file contents
+ * never leave the Host.
  */
 import { execFile } from 'node:child_process'
 import { statSync } from 'node:fs'
@@ -15,16 +16,20 @@ import { isAbsolute } from 'node:path'
 const MAX_CWD_LENGTH = 4096
 /** Hard limit for one Git command. */
 const GIT_TIMEOUT_MS = 8000
+/** Longer limit for network-facing actions such as fetch, pull, and push. */
+const GIT_ACTION_TIMEOUT_MS = 120_000
 /** Enough for a large branch roster without letting one call exhaust memory. */
 const GIT_MAX_BUFFER = 4 * 1024 * 1024
 /** Marker Git writes for a detached HEAD in `git status --branch`. */
 const DETACHED_HEAD = '(detached)'
+/** Direct actions the browser may request from the Host. */
+const DIRECT_GIT_ACTIONS = new Set(['init', 'fetch', 'pull', 'push', 'newBranch', 'switch', 'tagPlus'])
 /** Remember the last raw diagnostic logged for one directory, to avoid poll spam. */
 const lastFailureLog = new Map()
 
 /**
  * Log a bounded, rate-limited diagnostic on the Host. Git's raw stderr never
- * reaches the browser.
+ * reaches the browser; action failures send only sanitized, length-capped text.
  * @param cwd - working directory whose inspection failed.
  * @param detail - raw Git diagnostic.
  */
@@ -57,9 +62,10 @@ function gitDirectoryOf(value) {
  * Run Git in one directory without a shell.
  * @param cwd - validated working directory.
  * @param args - fixed Git arguments.
+ * @param timeoutMs - maximum runtime for this call.
  * @returns completion details; `notFound` means Git itself is unavailable.
  */
-function runGit(cwd, args) {
+function runGit(cwd, args, timeoutMs = GIT_TIMEOUT_MS) {
   return new Promise((resolve) => {
     execFile(
       'git',
@@ -68,12 +74,13 @@ function runGit(cwd, args) {
         cwd,
         encoding: 'utf8',
         windowsHide: true,
-        timeout: GIT_TIMEOUT_MS,
+        timeout: timeoutMs,
         maxBuffer: GIT_MAX_BUFFER,
         env: {
           ...process.env,
           GIT_OPTIONAL_LOCKS: '0',
           GIT_TERMINAL_PROMPT: '0',
+          GIT_MERGE_AUTOEDIT: 'no',
           LC_ALL: 'C',
           LANG: 'C',
         },
@@ -115,6 +122,94 @@ function repositoryFailure(result, cwd) {
     error: result.timedOut ? 'git-timeout' : 'git-failed',
     generatedAt: Date.now(),
   }
+}
+
+/**
+ * Make Git output safe for a short UI notice. ANSI escapes and controls are
+ * removed, line separators and bidi formatting become visible replacements,
+ * and the result is capped in length.
+ * @param value - raw command output.
+ * @returns a bounded diagnostic, or an empty string.
+ */
+function sanitizeGitText(value) {
+  const text = String(value ?? '')
+    .replace(/\u001B\[[0-?]*[ -/]*[@-~]/gu, '')
+    .replace(/\r\n?/gu, '\n')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/gu, '')
+    .replace(/\t/gu, ' ')
+    .replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, '\uFFFD')
+    .trim()
+  if (text === '') return ''
+  return text.length > 600 ? text.slice(0, 600).trimEnd() + '…' : text
+}
+
+/** Build a bounded failed action result. */
+function actionFailure(action, code, message) {
+  const error = sanitizeGitText(message)
+  return {
+    ok: false,
+    action,
+    code,
+    error: error === '' ? code : error,
+  }
+}
+
+/** Build a successful action result. */
+function actionSuccess(action, detail = '') {
+  return detail === '' ? { ok: true, action } : { ok: true, action, detail }
+}
+
+/** Turn a failed Git command into a user-facing action failure. */
+function gitActionResultError(action, result) {
+  if (result.notFound) {
+    return actionFailure(action, 'git-not-found', 'Git is not installed or not found in PATH.')
+  }
+  if (result.timedOut) {
+    return actionFailure(action, 'git-timeout', 'The Git command timed out.')
+  }
+  const detail = sanitizeGitText(result.stderr || result.stdout || result.message)
+  return actionFailure(action, 'git-failed', detail || 'The Git command failed.')
+}
+
+/**
+ * Validate one name that is about to be passed to Git as a positional
+ * argument. It rejects empty, control-bearing, and option-looking values.
+ * @param value - candidate branch or tag name.
+ * @returns the trimmed name, or an empty string.
+ */
+function branchArgument(value) {
+  if (typeof value !== 'string') return ''
+  const name = value.trim()
+  if (name === '' || name.startsWith('-') || /[\u0000-\u001F\u007F]/u.test(name)) return ''
+  return name
+}
+
+/**
+ * Require a usable repository before a direct action.
+ * @param cwd - validated working directory.
+ * @param action - action id for the failure shape.
+ * @returns null when a work tree exists, otherwise a failed action result.
+ */
+async function requireGitRepo(cwd, action) {
+  const check = await runGit(cwd, ['rev-parse', '--is-inside-work-tree'])
+  if (!check.ok) {
+    if (check.notFound) {
+      return actionFailure(action, 'git-not-found', 'Git is not installed or not found in PATH.')
+    }
+    if (check.timedOut) {
+      return actionFailure(action, 'git-timeout', 'The Git command timed out.')
+    }
+    const detail = sanitizeGitText(check.stderr || check.message)
+    return actionFailure(
+      action,
+      /not a git repository/i.test(detail) ? 'not-a-repository' : 'git-failed',
+      detail || 'Not a Git repository.',
+    )
+  }
+  if (check.stdout.trim() !== 'true') {
+    return actionFailure(action, 'not-a-repository', 'Not a Git repository.')
+  }
+  return null
 }
 
 /**
@@ -308,5 +403,151 @@ export async function readGitBranches(cwdValue) {
     cwd,
     branches: parseBranches(refs.stdout),
     generatedAt: Date.now(),
+  }
+}
+
+/**
+ * Increment the trailing numeric component of a tag name, preserving the
+ * component's leading zeroes.
+ * @param tag - existing tag name.
+ * @returns the incremented name, or an empty string when it has no trailing number.
+ */
+export function incrementTagName(tag) {
+  if (typeof tag !== 'string' || tag === '') return ''
+  const match = /^(.*?)(\d+)$/u.exec(tag)
+  if (match === null) return ''
+  const digits = match[2]
+  const next = (BigInt(digits) + 1n).toString().padStart(digits.length, '0')
+  return match[1] + next
+}
+
+/**
+ * Run one fixed, non-commit Git action requested by the browser toolbar.
+ *
+ * All arguments are either fixed here or validated. Commit actions are not
+ * accepted: those stay in the conversation so the agent writes the message.
+ * @param cwdValue - browser-supplied Session working directory.
+ * @param request - parsed action payload.
+ * @returns a structured success or bounded failure.
+ */
+export async function runGitAction(cwdValue, request) {
+  const payload = request !== null && typeof request === 'object' ? request : {}
+  const action = typeof payload.action === 'string' ? payload.action : ''
+  if (!DIRECT_GIT_ACTIONS.has(action)) {
+    return actionFailure(action === '' ? 'unknown' : action, 'invalid-action', 'Unknown Git action.')
+  }
+  const cwd = gitDirectoryOf(cwdValue)
+  if (cwd === '') {
+    return actionFailure(action, 'invalid-working-directory', 'The working directory is unavailable.')
+  }
+  if (action === 'init') {
+    const prefix = await runGit(cwd, ['rev-parse', '--show-prefix'])
+    if (prefix.ok && prefix.stdout.trim() !== '') {
+      return actionFailure(
+        action,
+        'inside-repository',
+        'This folder is inside an existing Git repository. Run Init from the repository root or open that root.',
+      )
+    }
+    const result = await runGit(cwd, ['init'])
+    return result.ok ? actionSuccess(action) : gitActionResultError(action, result)
+  }
+
+  const repoFailure = await requireGitRepo(cwd, action)
+  if (repoFailure !== null) return repoFailure
+
+  switch (action) {
+    case 'fetch': {
+      const result = await runGit(cwd, ['fetch', '--all'], GIT_ACTION_TIMEOUT_MS)
+      return result.ok ? actionSuccess(action) : gitActionResultError(action, result)
+    }
+    case 'pull': {
+      const result = await runGit(cwd, ['pull'], GIT_ACTION_TIMEOUT_MS)
+      return result.ok ? actionSuccess(action) : gitActionResultError(action, result)
+    }
+    case 'push': {
+      const upstream = await runGit(cwd, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
+      let result
+      if (upstream.ok && upstream.stdout.trim() !== '') {
+        result = await runGit(cwd, ['push'], GIT_ACTION_TIMEOUT_MS)
+      } else {
+        const origin = await runGit(cwd, ['remote', 'get-url', 'origin'])
+        if (!origin.ok) {
+          if (origin.notFound) {
+            return actionFailure(action, 'git-not-found', 'Git is not installed or not found in PATH.')
+          }
+          if (origin.timedOut) {
+            return actionFailure(action, 'git-timeout', 'The Git command timed out.')
+          }
+          return actionFailure(action, 'no-origin', 'No origin remote is configured and the branch has no upstream.')
+        }
+        result = await runGit(cwd, ['push', '-u', 'origin', 'HEAD'], GIT_ACTION_TIMEOUT_MS)
+      }
+      return result.ok ? actionSuccess(action) : gitActionResultError(action, result)
+    }
+    case 'newBranch': {
+      const name = branchArgument(payload.name)
+      if (name === '' || name.length > 255) {
+        return actionFailure(action, 'invalid-branch-name', 'Enter a valid branch name.')
+      }
+      const check = await runGit(cwd, ['check-ref-format', '--branch', name])
+      if (!check.ok) {
+        return actionFailure(
+          action,
+          'invalid-branch-name',
+          sanitizeGitText(check.stderr) || 'Enter a valid branch name.',
+        )
+      }
+      const result = await runGit(cwd, ['switch', '-c', name])
+      return result.ok ? actionSuccess(action, name) : gitActionResultError(action, result)
+    }
+    case 'switch': {
+      const name = branchArgument(payload.branch)
+      const kind = payload.kind === 'remote' ? 'remote' : payload.kind === 'local' ? 'local' : ''
+      if (name === '' || kind === '') {
+        return actionFailure(action, 'invalid-branch', 'Choose a branch to switch to.')
+      }
+      const roster = await readGitBranches(cwd)
+      if (!roster.repo) {
+        return actionFailure(action, roster.error ?? 'not-a-repository', 'Could not read the Git branches.')
+      }
+      const branch = roster.branches.find(item => item.kind === kind && item.name === name)
+      if (branch === undefined) {
+        return actionFailure(action, 'branch-not-found', 'The branch was not found.')
+      }
+      if (branch.current) return actionSuccess(action, branch.name)
+      if (branch.kind === 'remote') {
+        if (branch.hasLocal) {
+          return actionFailure(action, 'branch-has-local', 'A local branch with this name already exists.')
+        }
+        const result = await runGit(cwd, ['switch', '--track', branch.name])
+        return result.ok ? actionSuccess(action, branch.localName) : gitActionResultError(action, result)
+      }
+      const result = await runGit(cwd, ['switch', '--', branch.name])
+      return result.ok ? actionSuccess(action, branch.name) : gitActionResultError(action, result)
+    }
+    case 'tagPlus': {
+      const tags = await runGit(cwd, ['for-each-ref', '--sort=-creatordate', '--format=%(refname:short)', 'refs/tags'])
+      if (!tags.ok) return gitActionResultError(action, tags)
+      const latest = tags.stdout.split(/\r?\n/u).map(line => line.trim()).find(line => line !== '')
+      if (latest === undefined) {
+        return actionFailure(action, 'no-tags', 'No tags found to increment.')
+      }
+      if (branchArgument(latest) === '') {
+        return actionFailure(action, 'tag-not-incrementable', `Cannot increment tag ${latest}.`)
+      }
+      const next = incrementTagName(latest)
+      if (next === '') {
+        return actionFailure(action, 'tag-not-incrementable', `Cannot increment tag ${latest}.`)
+      }
+      const exists = await runGit(cwd, ['rev-parse', '--quiet', '--verify', `refs/tags/${next}`])
+      if (exists.ok) {
+        return actionFailure(action, 'tag-exists', `Tag ${next} already exists.`)
+      }
+      const created = await runGit(cwd, ['tag', '-a', next, '-m', next])
+      return created.ok ? actionSuccess(action, next) : gitActionResultError(action, created)
+    }
+    default:
+      return actionFailure(action, 'invalid-action', 'Unknown Git action.')
   }
 }

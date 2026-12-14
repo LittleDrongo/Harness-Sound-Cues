@@ -14,10 +14,14 @@
  * matching `tool/call` starts the frame and its `tool/result` ends it. Nothing
  * polls processes and nothing reads the conversation.
  *
- * The same-origin API also serves a read-only Git summary for the chat header's
- * Git action toolbar: branch, dirty state, commits absent from origin, and the
- * local/origin branch roster. Those commands are sent to the current session
- * as prompts and executed by the agent; this Host module only inspects Git.
+ * The same-origin API also serves the chat header's Git toolbar and the
+ * "Session details" view. GET routes summarize branch state, the local/origin
+ * branch roster, and an opt-in compact reading of the stored Session log
+ * (instruction files, requirement-like user phrases, tool/compaction counts,
+ * and the session skill catalogue). A POST route executes the fixed set of
+ * simple Git actions directly; commit actions are prompts sent to the current
+ * session so the agent writes the commit message. None of the read routes
+ * invoke a model.
  *
  * The plugin page's "Control frame" switch reaches this half over a tiny
  * loopback HTTP endpoint, because the Desktop renderer and the Host do not
@@ -29,7 +33,8 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readGitBranches, readGitStatus } from './git.js'
+import { readGitBranches, readGitStatus, runGitAction } from './git.js'
+import { summarizeSessionLog, summarizeSkillCatalog } from './session-details.js'
 
 /** Overlay renderer shipped beside this host half. */
 const FRAME_SCRIPT = fileURLToPath(new URL('./indicator/control-frame.ps1', import.meta.url))
@@ -53,6 +58,10 @@ const RESTART_DELAY_MS = 5000
 const MCP_INVENTORY_PATH = '/api/harness-tweaks/mcp-servers'
 /** Same-origin API route the browser half uses for Git status and branches. */
 const GIT_STATUS_PATH = '/api/harness-tweaks/git'
+/** Same-origin API route the browser half uses for fixed simple Git actions. */
+const GIT_ACTION_PATH = '/api/harness-tweaks/git/action'
+/** Same-origin API route the browser half uses for compact Session details. */
+const SESSION_DETAILS_PATH = '/api/harness-tweaks/session-details'
 /** Loader modules that each describe one MCP server. */
 const MCP_CLIENT_MODULE = '@deepseek-ai/dsh-mcp-client'
 const MCP_SERVER_ROW_MODULE = '@deepseek-ai/dsh-mcp-manager/server'
@@ -281,11 +290,11 @@ function registerMcpInventory(ctx) {
 }
 
 /**
- * Register the authenticated same-origin Git inspection route used by the
- * chat toolbar. `cwd` is validated by the Git module; no file contents leave
- * the Host. `branches=1` adds the Switch menu roster.
+ * Register the authenticated same-origin Git routes used by the chat toolbar.
+ * GET reads status and branches; POST runs the fixed simple actions while
+ * commit actions stay in the current conversation.
  */
-function registerGitStatus(ctx) {
+function registerGitApi(ctx) {
   ctx.inject(['connection'], (scope) => {
     scope.effect(() => scope.connection.fetch.register({
       path: GIT_STATUS_PATH,
@@ -310,6 +319,154 @@ function registerGitStatus(ctx) {
         }
       },
     }), 'harness-tweaks: Git status')
+
+    scope.effect(() => scope.connection.fetch.register({
+      path: GIT_ACTION_PATH,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        let payload
+        try {
+          payload = await request.json()
+        } catch {
+          return jsonResponse({
+            ok: false,
+            action: 'unknown',
+            code: 'invalid-request',
+            error: 'Invalid Git action request.',
+          }, 400)
+        }
+        try {
+          return jsonResponse(await runGitAction(payload?.cwd, payload))
+        } catch (error) {
+          console.warn('[harness-tweaks] Git action failed:', error)
+          return jsonResponse({
+            ok: false,
+            action: 'unknown',
+            code: 'git-action-failed',
+            error: 'The Git action failed.',
+          }, 500)
+        }
+      },
+    }), 'harness-tweaks: Git actions')
+  })
+}
+
+/**
+ * Accept one Session id from a query string. The Session query service owns
+ * existence and persistence checks; this only rejects clearly malformed text.
+ */
+function sessionIdOf(value) {
+  if (typeof value !== 'string') return ''
+  const id = value.trim()
+  if (id === '' || id.length > 200 || /[\u0000-\u001F\u007F]/u.test(id)) return ''
+  return id
+}
+
+/** Recognize the stable not-found error from the Session query service. */
+function sessionNotFoundError(error) {
+  return error instanceof Error
+    && 'code' in error
+    && (error.code === 'SESSION_QUERY_SESSION_NOT_FOUND' || error.code === 'SESSION_NOT_FOUND')
+}
+
+/**
+ * Register the owner-only route that reads one Session log for the compact
+ * "Session details" view. Reading a stored log and the optional skill
+ * catalogue never activates a model request.
+ */
+function registerSessionDetails(ctx) {
+  ctx.inject(['connection', 'sessionQuery'], (scope) => {
+    scope.effect(() => scope.connection.fetch.register({
+      path: SESSION_DETAILS_PATH,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        let url
+        try {
+          url = new URL(request.url, 'http://127.0.0.1')
+        } catch {
+          return jsonResponse({
+            ok: false,
+            code: 'invalid-session',
+            error: 'Invalid session details request.',
+          }, 400)
+        }
+        const sessionId = sessionIdOf(url.searchParams.get('sessionId'))
+        if (sessionId === '') {
+          return jsonResponse({
+            ok: false,
+            code: 'invalid-session',
+            error: 'Session id is required.',
+          }, 400)
+        }
+
+        let snapshot
+        try {
+          snapshot = await scope.sessionQuery.readSession(sessionId)
+        } catch (error) {
+          if (sessionNotFoundError(error)) {
+            return jsonResponse({
+              ok: false,
+              code: 'session-not-found',
+              error: 'Session not found.',
+            }, 404)
+          }
+          console.warn(
+            '[harness-tweaks] Session details read failed:',
+            error instanceof Error ? error.message : String(error),
+          )
+          return jsonResponse({
+            ok: false,
+            code: 'session-read-failed',
+            error: 'Could not read the session.',
+          }, 500)
+        }
+
+        try {
+          const summary = summarizeSessionLog(snapshot)
+          let skills = { count: 0, items: [] }
+          const catalog = scope.get('sessionSkillCatalog')
+          if (catalog !== undefined && catalog !== null && typeof catalog.list === 'function') {
+            const controller = new AbortController()
+            let timer
+            try {
+              const value = await Promise.race([
+                catalog.list({ sessionId }, controller.signal),
+                new Promise((resolve) => {
+                  timer = setTimeout(() => {
+                    controller.abort()
+                    resolve(undefined)
+                  }, 5000)
+                }),
+              ])
+              if (value !== undefined) skills = summarizeSkillCatalog(value)
+            } catch {
+              // The skill catalogue is optional; log-derived details still render.
+            } finally {
+              if (timer !== undefined) clearTimeout(timer)
+            }
+          }
+          return jsonResponse({
+            ok: true,
+            sessionId,
+            ...summary,
+            skills,
+            generatedAt: Date.now(),
+          })
+        } catch (error) {
+          console.warn(
+            '[harness-tweaks] Session details extraction failed:',
+            error instanceof Error ? error.message : String(error),
+          )
+          return jsonResponse({
+            ok: false,
+            code: 'session-details-failed',
+            error: 'Could not summarize the session.',
+          }, 500)
+        }
+      },
+    }), 'harness-tweaks: Session details')
   })
 }
 
@@ -319,7 +476,8 @@ function registerGitStatus(ctx) {
  */
 export function apply(ctx) {
   registerMcpInventory(ctx)
-  registerGitStatus(ctx)
+  registerGitApi(ctx)
+  registerSessionDetails(ctx)
 
   const desktop = process.platform === 'win32'
     && (process.versions.electron !== undefined || process.env.DSH_PROFILE === 'desktop')

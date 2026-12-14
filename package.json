@@ -2,7 +2,7 @@
   "name": "@local/harness-tweaks",
   "version": "3.7.0",
   "private": true,
-  "description": "A set of small Harness client tweaks: sound cues, recency auto-sort, Workspace search results, an MCP server quick-view panel, an agent-control frame, and a Git action toolbar in the chat header.",
+  "description": "A set of small Harness client tweaks: sound cues, recency auto-sort, Workspace search results, an MCP server quick-view panel, an agent-control frame, a Git action toolbar in the chat header, a compact Details view, a slash command button in the composer, and a pinned active-message bar at the top of Chat.",
   "type": "module",
   "exports": {
     ".": "./index.js",
@@ -13,6 +13,7 @@
   "files": [
     "index.js",
     "git.js",
+    "session-details.js",
     "client.js",
     "indicator/control-frame.ps1",
     "cordis.patch.yml",
