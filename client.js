@@ -4088,8 +4088,8 @@ window.__ModuleLoader__.load({
           // ---- Git chat toolbar --------------------------------------------
 
           const gitToolbar = createGitToolbar({ settings, sessions })
-          ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
-            name: 'conversation.session.header.actions',
+          ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+            name: 'conversation.session.header.utilities',
             id: 'harness-tweaks-git',
             order: 10,
             label: () => t('git.title'),
