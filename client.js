@@ -18,8 +18,8 @@
  *    Workspace folders stay visible even when no Session matches.
  *
  * 4. An MCP server quick-view panel. The Host summarizes every MCP server in
- *    the profile; the Client reads that authenticated summary while the panel
- *    is open and follows its live status.
+ *    the profile and switches one server at a time; the Client reads that
+ *    authenticated summary while the panel is open and follows its live status.
  *
  * 5. A Git action split button at the right of the chat's view-tab row. The
  *    main click runs the remembered default action; the arrow opens the other
@@ -37,12 +37,14 @@
  *    input-trigger pipeline, and a second click on either + or / closes that
  *    menu. It adds no commands and makes no model call.
  *
- * 8. A one-line pinned bar at the top of the Chat view while the AI is
- *    working, displaying the user message that opened the current Turn. The
- *    bar reads the Chat projection, truncates long text with an ellipsis, and
- *    disappears when the Session stops running. The Chat view has no free slot
- *    for this chrome (the aside slot holds the Session panel), so a headless
- *    Session-header utility mounts it as a sticky child of the Chat frame.
+ * 8. A one-line active-message bar at the top of the Chat view while the AI is
+ *    working, displaying the user message that opened the current Turn. It
+ *    uses an in-progress spinner and the user-bubble background; it hides
+ *    while the source message is in frame, truncates long text with an
+ *    ellipsis, and disappears when the Session stops running. The Chat view has
+ *    no free slot for this chrome (the aside slot holds the Session panel), so
+ *    a headless Session-header utility mounts it as a sticky child of the Chat
+ *    frame.
  *
  * The plugin page lists one switch per behavior. While a sorting switch is on,
  * the matching manual drag is refused and the sidebar cannot be left in its
@@ -106,6 +108,8 @@ window.__ModuleLoader__.load({
     const CONTROL_FRAME_URL = 'http://127.0.0.1:51234/enabled'
     /** Same-origin authenticated endpoint that lists this profile's MCP servers. */
     const MCP_INVENTORY_URL = '/api/harness-tweaks/mcp-servers'
+    /** Same-origin authenticated endpoint that switches one MCP server. */
+    const MCP_TOGGLE_URL = '/api/harness-tweaks/mcp-servers/toggle'
     /** Same-origin authenticated endpoint that summarizes the current Git work tree. */
     const GIT_STATUS_URL = '/api/harness-tweaks/git'
     /** Same-origin authenticated endpoint that runs fixed simple Git actions. */
@@ -365,6 +369,19 @@ window.__ModuleLoader__.load({
         'mcp.error.cleanup': 'Connection cleanup is incomplete — restart DSH.',
         'mcp.error.unknown': 'The server did not start.',
         'mcp.connectionUnknown': 'Live connection status is not reported by this server plugin.',
+        'mcp.toggle.label': 'Enable or disable {name}',
+        'mcp.toggle.controlled': 'This server is controlled by a plugin and cannot be switched individually.',
+        'mcp.toggle.failed': 'Could not switch {name}.',
+        'mcp.toggle.notFound': '{name} is no longer in the list. If it still exists, it will reappear after refresh.',
+        'mcp.toggle.notToggleable': '{name} cannot be switched here.',
+        'mcp.toggle.unavailable': 'Switching MCP servers is unavailable in this configuration.',
+        'mcp.toggle.restartRequired': '{name}: the switch was saved and takes effect after DSH restarts.',
+        'mcp.toggle.overridden': 'Another configuration layer decides whether {name} is on.',
+        'mcp.confirm.title': 'Run a local command?',
+        'mcp.confirm.body': 'After you enable it, DSH runs “{command}” on this computer with your user permissions, outside the sandbox. Enable only commands you trust.',
+        'mcp.confirm.acknowledge': 'I understand this command runs with my permissions',
+        'mcp.confirm.cancel': 'Cancel',
+        'mcp.confirm.enable': 'Enable and run',
         'git.title': 'Git',
         'git.settings.title': 'Git actions',
         'git.settings.description': 'Show a Git action button at the top of the chat. The main button runs the default action; the arrow opens every action. Simple actions run immediately as Git commands; Commit and Commit + Push send a prompt to the agent so it writes the commit message. Choose which actions are available here.',
@@ -517,7 +534,7 @@ window.__ModuleLoader__.load({
         'slash.description': 'Add a / button right after + in the composer to open the command menu, for example /compact.',
         'slash.button': 'Slash commands',
         'pin.title': 'Pin the active message',
-        'pin.description': 'Show the message from the current turn as a one-line pinned bar at the top of Chat while the AI is working.',
+        'pin.description': 'Show the current turn message as a one-line bar at the top of Chat while the AI is working and the original message is out of view.',
         'manual.locked': 'Manual sorting is unavailable while this option is on.',
       },
       ru: {
@@ -578,6 +595,19 @@ window.__ModuleLoader__.load({
         'mcp.error.cleanup': 'Очистка подключения не завершена — перезапустите DSH.',
         'mcp.error.unknown': 'Сервер не запустился.',
         'mcp.connectionUnknown': 'Плагин этого сервера не сообщает состояние подключения.',
+        'mcp.toggle.label': 'Включить или выключить {name}',
+        'mcp.toggle.controlled': 'Сервер управляется плагином; отдельно включить или выключить его нельзя.',
+        'mcp.toggle.failed': 'Не удалось переключить {name}.',
+        'mcp.toggle.notFound': 'Сервер «{name}» больше не в списке. Если он ещё существует, он появится после обновления.',
+        'mcp.toggle.notToggleable': 'Сервер «{name}» нельзя переключить здесь.',
+        'mcp.toggle.unavailable': 'Переключение MCP-серверов недоступно в этой конфигурации.',
+        'mcp.toggle.restartRequired': '{name}: переключатель сохранён; изменение вступит в силу после перезапуска DSH.',
+        'mcp.toggle.overridden': 'Состояние сервера «{name}» задано другим слоем конфигурации.',
+        'mcp.confirm.title': 'Запустить локальную команду?',
+        'mcp.confirm.body': 'После включения DSH запустит «{command}» на этом компьютере с вашими правами пользователя, вне песочницы. Включайте только доверенные команды.',
+        'mcp.confirm.acknowledge': 'Я понимаю, что команда выполняется с моими правами',
+        'mcp.confirm.cancel': 'Отмена',
+        'mcp.confirm.enable': 'Включить и запустить',
         'git.title': 'Git',
         'git.settings.title': 'Действия Git',
         'git.settings.description': 'Показывать кнопку действий Git вверху окна чата. Главная кнопка запускает действие по умолчанию, стрелка открывает все действия. Простые действия выполняются сразу как Git-команды; Commit и Commit + Push отправляют запрос агенту, чтобы он сам написал сообщение коммита. Здесь можно включить или выключить ненужные действия.',
@@ -730,7 +760,7 @@ window.__ModuleLoader__.load({
         'slash.description': 'Добавляет кнопку «/» сразу после «+» в поле ввода: открывает меню команд, например /compact.',
         'slash.button': 'Команды /',
         'pin.title': 'Закреплять текущее сообщение',
-        'pin.description': 'Показывать сообщение текущего хода одной строкой вверху чата, пока ИИ работает.',
+        'pin.description': 'Показывать сообщение текущего хода одной строкой вверху чата, пока ИИ работает и исходное сообщение не видно.',
         'manual.locked': 'Пока включено, ручная сортировка недоступна.',
       },
       zh: {
@@ -791,6 +821,19 @@ window.__ModuleLoader__.load({
         'mcp.error.cleanup': '连接清理未完成——请重启 DSH。',
         'mcp.error.unknown': '服务器未启动。',
         'mcp.connectionUnknown': '此服务器插件不提供实时连接状态。',
+        'mcp.toggle.label': '启用或停用 {name}',
+        'mcp.toggle.controlled': '此服务器由插件控制，无法单独开启或关闭。',
+        'mcp.toggle.failed': '无法切换 {name}。',
+        'mcp.toggle.notFound': '服务器 {name} 已不在列表中。如果仍然存在，刷新后会重新出现。',
+        'mcp.toggle.notToggleable': '无法在此切换服务器 {name}。',
+        'mcp.toggle.unavailable': '此配置中无法切换 MCP 服务器。',
+        'mcp.toggle.restartRequired': '{name}：切换已保存，将在 DSH 重启后生效。',
+        'mcp.toggle.overridden': '{name} 的启停由其他配置层决定。',
+        'mcp.confirm.title': '运行本地命令？',
+        'mcp.confirm.body': '启用后，DSH 会以你的用户权限在本机运行“{command}”，不经过沙箱。只启用你信任的命令。',
+        'mcp.confirm.acknowledge': '我了解这个命令会以我的权限运行',
+        'mcp.confirm.cancel': '取消',
+        'mcp.confirm.enable': '启用并运行',
         'git.title': 'Git',
         'git.settings.title': 'Git 操作',
         'git.settings.description': '在聊天顶部显示 Git 操作按钮。主按钮执行默认操作，箭头打开全部操作。简单操作会立即作为 Git 命令执行；Commit 和 Commit + Push 会把请求发送给代理，让它自己编写提交信息。可在此启用或停用不需要的操作。',
@@ -943,7 +986,7 @@ window.__ModuleLoader__.load({
         'slash.description': '在输入框的“+”后添加“/”按钮，用于打开斜杠命令菜单，例如 /compact。',
         'slash.button': '斜杠命令',
         'pin.title': '固定正在处理的消息',
-        'pin.description': '在 AI 处理期间，将当前回合的消息以单行固定在聊天顶部。',
+        'pin.description': '当 AI 正在处理且原始消息不在视野内时，在聊天顶部以单行显示当前回合的消息。',
         'manual.locked': '开启后无法手动排序。',
       },
     }
@@ -956,12 +999,18 @@ window.__ModuleLoader__.load({
       React = undefined
     }
 
-    /** Best-effort shared switch primitive; the page falls back to a plain switch. */
+    /** Best-effort shared switch and risk dialog; the page falls back to plain controls. */
     let Switch
-    try {
-      Switch = require('@deepseek-ai/dsh-client-ui-primitives').Switch
-    } catch {
-      Switch = undefined
+    let RiskConfirmation
+    for (const moduleId of ['@deepseek-ai/dsh-client-ui-primitives/client', '@deepseek-ai/dsh-client-ui-primitives']) {
+      if (Switch !== undefined && RiskConfirmation !== undefined) break
+      try {
+        const primitives = require(moduleId)
+        if (Switch === undefined) Switch = primitives?.Switch
+        if (RiskConfirmation === undefined) RiskConfirmation = primitives?.RiskConfirmation
+      } catch {
+        // The next module id may be the one this browser exposes.
+      }
     }
 
     /**
@@ -1540,15 +1589,17 @@ window.__ModuleLoader__.load({
 
     /**
      * Plain switch used when the shared primitive is not available.
-     * @param props - checked value, accessible label and change callback.
+     * @param props - checked value, accessible label, disabled state, title, and change callback.
      * @returns a button styled as a switch.
      */
-    function FallbackSwitch({ checked, label, onChange }) {
+    function FallbackSwitch({ checked, label, onChange, disabled, title }) {
       return React.createElement('button', {
         type: 'button',
         role: 'switch',
         'aria-checked': checked === true,
         'aria-label': label,
+        title,
+        disabled: disabled === true,
         onClick: () => { onChange(!checked) },
         style: {
           position: 'relative',
@@ -1558,7 +1609,8 @@ window.__ModuleLoader__.load({
           padding: 0,
           border: 'none',
           borderRadius: 10,
-          cursor: 'pointer',
+          cursor: disabled === true ? 'default' : 'pointer',
+          opacity: disabled === true ? 0.55 : 1,
           background: checked ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-border-l2)',
           transition: 'background 120ms ease',
         },
@@ -2052,6 +2104,12 @@ window.__ModuleLoader__.load({
         text-align: right;
         white-space: nowrap;
       }
+      .ht-mcp-toggle {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        padding-top: 1px;
+      }
       .ht-mcp-notice {
         display: flex;
         flex-wrap: wrap;
@@ -2105,14 +2163,16 @@ window.__ModuleLoader__.load({
       }
       @media (max-width: 560px) {
         .ht-mcp-row { flex-wrap: wrap; }
+        .ht-mcp-main { flex-basis: calc(100% - 21px); }
         .ht-mcp-end {
-          flex: 1 1 calc(100% - 21px);
+          flex: 1 1 auto;
           flex-direction: row;
           align-items: center;
           gap: 8px;
           margin-left: 21px;
           text-align: left;
         }
+        .ht-mcp-toggle { margin-left: auto; }
       }
       @media (prefers-reduced-motion: reduce) {
         .ht-mcp-dot[data-pulse='true'] { animation: none; }
@@ -2144,13 +2204,15 @@ window.__ModuleLoader__.load({
         target: typeof value.target === 'string' ? value.target : '',
         tools: typeof value.tools === 'number' && Number.isFinite(value.tools) ? value.tools : null,
         status,
+        canToggle: value.canToggle === true,
       }
     }
 
     /**
      * Follow the authenticated MCP inventory route while the panel is open.
      * A failed refresh keeps the last successful list visible and reports the
-     * stale state instead of blanking the page.
+     * stale state instead of blanking the page; one switch is sent separately
+     * and the list is read again after it is accepted.
      */
     function createMcpServersStore() {
       let state = {
@@ -2231,6 +2293,47 @@ window.__ModuleLoader__.load({
         return run
       }
 
+      /**
+       * Switch one server and then read the inventory again. A successful write
+       * waits for any poll that was already in flight, so its older answer cannot
+       * immediately replace the state this switch just produced.
+       * @param id - inventory id of the server.
+       * @param enabled - requested state.
+       * @returns success, or a code and optional diagnostic for the panel.
+       */
+      const toggle = async (id, enabled) => {
+        if (disposed) return { ok: false, code: 'unavailable', detail: '' }
+        let response
+        let payload = null
+        try {
+          response = await fetch(MCP_TOGGLE_URL, {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { accept: 'application/json', 'content-type': 'application/json' },
+            body: JSON.stringify({ id, enabled }),
+          })
+          payload = await response.json()
+        } catch (error) {
+          return {
+            ok: false,
+            code: 'failed',
+            detail: error instanceof Error ? error.message : String(error),
+          }
+        }
+        if (!response.ok || payload?.ok !== true) {
+          return {
+            ok: false,
+            code: typeof payload?.code === 'string' ? payload.code : 'failed',
+            detail: typeof payload?.detail === 'string' ? payload.detail : '',
+          }
+        }
+        const pending = inFlight
+        if (pending !== null) await pending
+        await load(false)
+        return { ok: true, code: '', detail: '' }
+      }
+
       const onFocus = () => { void load(false) }
       const onVisibility = () => {
         if (typeof document !== 'undefined' && document.visibilityState === 'visible') void load(false)
@@ -2287,6 +2390,7 @@ window.__ModuleLoader__.load({
         ensure,
         release,
         refresh: () => load(true),
+        toggle,
         dispose,
       }
     }
@@ -2365,8 +2469,27 @@ window.__ModuleLoader__.load({
       return difference !== 0 ? difference : left.name.localeCompare(right.name)
     }
 
-    /** One informational MCP server row. */
-    function McpServerRow({ server, t }) {
+    /**
+     * Localize a failed switch.
+     * @param result - the failed switch answer.
+     * @param name - the server name.
+     * @param t - plugin translator.
+     * @returns a short localized sentence.
+     */
+    function mcpToggleErrorText(result, name, t) {
+      const code = typeof result?.code === 'string' ? result.code : 'failed'
+      switch (code) {
+        case 'not-found': return t('mcp.toggle.notFound', { name })
+        case 'not-toggleable': return t('mcp.toggle.notToggleable', { name })
+        case 'unavailable': return t('mcp.toggle.unavailable')
+        case 'restart-required': return t('mcp.toggle.restartRequired', { name })
+        case 'overridden': return t('mcp.toggle.overridden', { name })
+        default: return t('mcp.toggle.failed', { name })
+      }
+    }
+
+    /** One MCP server row with its state, details, and individual switch. */
+    function McpServerRow({ server, t, busy, onToggle }) {
       const status = mcpStatusView(server.status, t)
       const source = t(server.source === 'client' ? 'mcp.source.client' : 'mcp.source.manager')
       const transport = server.transport === 'stdio'
@@ -2375,10 +2498,13 @@ window.__ModuleLoader__.load({
           ? t('mcp.transport.http')
           : t('mcp.transport.unknown')
       const tools = server.tools === null ? '' : t('mcp.tools', { count: server.tools })
+      const switchDisabled = busy === true || server.canToggle !== true
+      const switchTitle = server.canToggle === true ? undefined : t('mcp.toggle.controlled')
       return React.createElement('li', {
         className: 'ht-mcp-row',
         'data-mcp-server': server.name,
         'data-state': typeof server.status?.state === 'string' ? server.status.state : 'unknown',
+        'aria-busy': busy === true ? 'true' : undefined,
       },
       React.createElement(McpStatusDot, {
         tone: status.tone,
@@ -2401,25 +2527,48 @@ window.__ModuleLoader__.load({
           : null),
       React.createElement('div', { className: 'ht-mcp-end' },
         React.createElement('span', null, source),
-        tools !== '' ? React.createElement('span', null, tools) : null))
+        tools !== '' ? React.createElement('span', null, tools) : null),
+      React.createElement('span', {
+        className: 'ht-mcp-toggle',
+        title: switchTitle,
+      }, React.createElement(Switch ?? FallbackSwitch, {
+        checked: server.enabled === true,
+        disabled: switchDisabled,
+        label: t('mcp.toggle.label', { name: server.name }),
+        title: switchTitle,
+        onChange: next => {
+          if (switchDisabled || typeof onToggle !== 'function') return
+          onToggle(server, next)
+        },
+      })))
     }
 
     /**
      * Render the MCP quick-view page: the full server roster with live state,
-     * a compact summary, and local filtering for longer lists.
+     * one switch per server, a compact summary, and local filtering for longer
+     * lists.
      * @param props - slot props, plugin translator, and the injected face.
      * @returns the page element.
      */
     function McpServersPage(props) {
       const t = typeof props.t === 'function' ? props.t : key => key
       const state = props.useMcp(snapshot => snapshot)
-      const { ensure, release, refresh } = props
+      const { ensure, release, refresh, toggle } = props
       const [query, setQuery] = React.useState('')
+      const [busyId, setBusyId] = React.useState(null)
+      const [actionError, setActionError] = React.useState(null)
+      const [pendingEnable, setPendingEnable] = React.useState(null)
+      const [acknowledged, setAcknowledged] = React.useState(false)
+      const mounted = React.useRef(true)
 
       React.useEffect(() => {
         ensure()
         return () => { release() }
       }, [ensure, release])
+      React.useEffect(() => {
+        mounted.current = true
+        return () => { mounted.current = false }
+      }, [])
 
       const servers = React.useMemo(
         () => [...state.servers].sort(mcpServerOrder),
@@ -2456,6 +2605,59 @@ window.__ModuleLoader__.load({
       const failed = servers.length === 0 && state.error !== null
       const empty = servers.length === 0 && state.status === 'ready' && state.error === null
       const stale = servers.length > 0 && state.error !== null
+
+      const runToggle = async (id, name, enabled) => {
+        if (busyId !== null || typeof toggle !== 'function') return
+        setBusyId(id)
+        setActionError(null)
+        let result
+        try {
+          result = await toggle(id, enabled)
+        } catch (error) {
+          result = {
+            ok: false,
+            code: 'failed',
+            detail: error instanceof Error ? error.message : String(error),
+          }
+        }
+        if (!mounted.current) return
+        setBusyId(null)
+        if (result?.ok !== true) {
+          setActionError({
+            id,
+            name,
+            code: typeof result?.code === 'string' ? result.code : 'failed',
+            detail: typeof result?.detail === 'string' ? result.detail : '',
+          })
+        }
+      }
+
+      const requestToggle = (server, next) => {
+        if (busyId !== null || typeof toggle !== 'function' || server.canToggle !== true) return
+        if (next && server.transport === 'stdio') {
+          if (RiskConfirmation !== undefined) {
+            setAcknowledged(false)
+            setPendingEnable(server)
+            return
+          }
+          const message = t('mcp.confirm.body', { command: server.target || server.name })
+          if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(message)) return
+        }
+        void runToggle(server.id, server.name, next)
+      }
+
+      const cancelEnable = () => {
+        setPendingEnable(null)
+        setAcknowledged(false)
+      }
+
+      const confirmEnable = () => {
+        if (pendingEnable === null || busyId !== null) return
+        const { id, name } = pendingEnable
+        setPendingEnable(null)
+        setAcknowledged(false)
+        void runToggle(id, name, true)
+      }
 
       const summaryChips = []
       if (servers.length > 0) {
@@ -2527,6 +2729,14 @@ window.__ModuleLoader__.load({
                 onClick: () => { void refresh() },
               }, t('mcp.retry')))
             : null,
+          actionError !== null
+            ? React.createElement('p', {
+              className: 'ht-mcp-notice',
+              'data-tone': 'error',
+              role: 'alert',
+              title: actionError.detail !== '' ? actionError.detail : undefined,
+            }, mcpToggleErrorText(actionError, actionError.name, t))
+            : null,
           empty
             ? React.createElement('div', { className: 'ht-mcp-empty' },
               React.createElement('span', { className: 'ht-mcp-empty-icon', 'aria-hidden': 'true' },
@@ -2540,13 +2750,30 @@ window.__ModuleLoader__.load({
               : React.createElement('ul', {
                 className: 'ht-mcp-list',
                 'aria-label': t('mcp.listLabel'),
-                'aria-busy': state.loading ? 'true' : undefined,
+                'aria-busy': state.loading || busyId !== null ? 'true' : undefined,
               }, visible.map(server => React.createElement(McpServerRow, {
                 key: server.id,
                 server,
                 t,
+                busy: busyId !== null,
+                onToggle: requestToggle,
               }))))
-            : null)))
+            : null)),
+      pendingEnable !== null && RiskConfirmation !== undefined
+        ? React.createElement(RiskConfirmation, {
+          open: true,
+          title: t('mcp.confirm.title'),
+          description: t('mcp.confirm.body', { command: pendingEnable.target || pendingEnable.name }),
+          acknowledgeLabel: t('mcp.confirm.acknowledge'),
+          cancelLabel: t('mcp.confirm.cancel'),
+          closeLabel: t('mcp.confirm.cancel'),
+          confirmLabel: t('mcp.confirm.enable'),
+          acknowledged,
+          onAcknowledgedChange: setAcknowledged,
+          onCancel: cancelEnable,
+          onConfirm: confirmEnable,
+        })
+        : null)
     }
 
     // ---- Git chat toolbar ------------------------------------------------
@@ -4679,8 +4906,8 @@ window.__ModuleLoader__.load({
       }
     `
 
-    /** Pushpin glyph from the host's regular icon set. */
-    const PINNED_MESSAGE_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke-width="1" aria-hidden="true"><path vector-effect="non-scaling-stroke" d="M9.96976 1.70572L13.1554 3.93629L10.9019 8.12317L11.5158 11.605L10.7192 12.7427L2.52767 7.00693L3.3243 5.86922L6.80612 5.25528L9.96976 1.70572Z" stroke="currentColor" stroke-linejoin="round"></path><path d="M6.05285 9.47511C6.27284 9.16094 6.70586 9.08458 7.02003 9.30457C7.3342 9.52455 7.41055 9.95757 7.19057 10.2717L3.98587 14.4708L3.21223 13.9291L6.05285 9.47511Z" fill="currentColor"></path></svg>'
+    /** In-progress arc from the host's loading icon. */
+    const PINNED_MESSAGE_ICON = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke-width="1.4" aria-hidden="true"><path vector-effect="non-scaling-stroke" d="M12.596 12.596C11.687 13.5049 10.5288 14.1239 9.26798 14.3747C8.00716 14.6255 6.70028 14.4968 5.51261 14.0048C4.32494 13.5129 3.30981 12.6798 2.59557 11.611C1.88134 10.5421 1.50008 9.2855 1.5 7.99998C1.50008 6.71446 1.88134 5.45783 2.59557 4.38898C3.30981 3.32013 4.32494 2.48707 5.51261 1.99513C6.70028 1.50319 8.00716 1.37447 9.26798 1.62524C10.5288 1.87602 11.687 2.49502 12.596 3.40398" stroke="currentColor"></path></svg>'
 
     /** CSS for the pinned active-message bar above the Chat transcript. */
     const PINNED_MESSAGE_CSS = `
@@ -4694,22 +4921,35 @@ window.__ModuleLoader__.load({
         justify-content: center;
         box-sizing: border-box;
         width: 100%;
-        padding: 7px calc(var(--dsh-composer-side-clearance, 8px) + 16px);
+        padding: 4px calc(var(--dsh-composer-side-clearance, 8px) + 16px);
         background: var(--dsw-alias-bg-base);
-        border-bottom: 1px solid var(--dsw-alias-border-l1);
+      }
+      .ht-pin[data-hidden] {
+        display: none;
       }
       .ht-pin-inner {
         display: flex;
         align-items: center;
         gap: 8px;
         min-width: 0;
+        box-sizing: border-box;
         width: min(100%, var(--dsh-chat-content-width, 100%));
+        padding: 5px 14px;
+        border-radius: var(--dsw-radius-xl);
+        background: var(--dsw-specific-bubble);
         color: var(--dsw-alias-label-primary);
       }
       .ht-pin-icon {
         display: inline-flex;
         flex: none;
-        color: var(--dsw-alias-label-secondary);
+        color: var(--dsw-alias-label-primary);
+      }
+      .ht-pin-icon svg {
+        display: block;
+        animation: ht-pin-spin 900ms linear infinite;
+      }
+      @keyframes ht-pin-spin {
+        to { transform: rotate(360deg); }
       }
       .ht-pin-text {
         min-width: 0;
@@ -4719,6 +4959,9 @@ window.__ModuleLoader__.load({
         line-height: 1.4;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .ht-pin-icon svg { animation: none; }
       }
     `
 
@@ -4988,11 +5231,68 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Find the rendered user message for one Chat node key.
+     * @param content - Conversation content root.
+     * @param anchorKey - Chat node key of the active Turn message.
+     * @returns the message bubble (or its flow row), or null.
+     */
+    function findPinnedMessageSource(content, anchorKey) {
+      if (anchorKey === '') return null
+      for (const element of content.querySelectorAll('[data-chat-node-key]')) {
+        if (element.getAttribute('data-chat-node-key') !== anchorKey) continue
+        const bubble = element.querySelector('[data-message-bubble]')
+        return bubble === null ? element : bubble
+      }
+      return null
+    }
+
+    /**
+     * Return the nearest scrolling ancestor of an element.
+     * @param element - descendant of the transcript viewport.
+     * @returns the scroll container, or null.
+     */
+    function scrollContainerOf(element) {
+      if (typeof getComputedStyle !== 'function') return null
+      let node = element.parentElement
+      while (node !== null) {
+        const overflow = getComputedStyle(node).overflowY
+        if (overflow === 'auto' || overflow === 'scroll' || overflow === 'overlay') return node
+        node = node.parentElement
+      }
+      return null
+    }
+
+    /**
+     * Whether a message sits in the transcript frame with the pinned bar
+     * removed. The bar is in flow, so subtracting its height turns a rect
+     * measured while the bar is visible into the equivalent hidden-bar frame.
+     * @param message - message bubble.
+     * @param scroller - transcript scrollport.
+     * @param composer - composer seat inside the scrollport, when present.
+     * @param barOffset - height the pinned bar currently adds to the chat flow.
+     * @returns true when at least part of the message is inside that frame.
+     */
+    function isChatMessageInFrame(message, scroller, composer, barOffset) {
+      if (message === null || scroller === null) return false
+      const messageRect = message.getBoundingClientRect()
+      if (messageRect.width <= 0 || messageRect.height <= 0) return false
+      const scrollerRect = scroller.getBoundingClientRect()
+      let bottom = scrollerRect.bottom
+      if (composer !== null && scroller.contains(composer)) {
+        const composerRect = composer.getBoundingClientRect()
+        if (composerRect.height > 0) bottom = Math.min(bottom, composerRect.top)
+      }
+      return messageRect.bottom - barOffset > scrollerRect.top
+        && messageRect.top - barOffset < bottom
+    }
+
+    /**
      * Build the headless Session-header utility that pins the user message
      * of the current running Turn. The Chat view has no free slot at the top
      * of the transcript (the aside slot is owned by the Session panel), so the
-     * bar is placed as a sticky child of the Chat frame. It only observes the
-     * Conversation DOM while the active Turn has message text to show.
+     * bar is placed as a sticky child of the Chat frame. It hides while the
+     * source message is in frame and only observes the Conversation DOM while
+     * the active Turn has message text to show.
      * @returns a null-rendering component with the DOM side effect.
      */
     function createPinnedMessage() {
@@ -5041,6 +5341,72 @@ window.__ModuleLoader__.load({
 
           let currentAside = null
           let disposed = false
+          let barVisible = true
+          let barHeight = 0
+          let source = null
+          let sourceScroller = null
+          let composerSeat = content.querySelector('[data-composer-seat]')
+          let pendingFrame = null
+          let checking = false
+          const windowObject = typeof window === 'undefined' ? null : window
+          const requestFrame = windowObject !== null && typeof windowObject.requestAnimationFrame === 'function'
+            ? callback => windowObject.requestAnimationFrame(callback)
+            : null
+          const cancelFrame = windowObject !== null && typeof windowObject.cancelAnimationFrame === 'function'
+            ? id => windowObject.cancelAnimationFrame(id)
+            : null
+
+          const scheduleCheck = () => {
+            if (disposed) return
+            if (requestFrame === null) {
+              if (checking) return
+              checking = true
+              updateVisibility()
+              checking = false
+              return
+            }
+            if (pendingFrame !== null) return
+            pendingFrame = requestFrame(() => {
+              pendingFrame = null
+              updateVisibility()
+            })
+          }
+
+          const updateVisibility = () => {
+            if (disposed || !bar.isConnected) return
+            if (barVisible) {
+              const height = bar.getBoundingClientRect().height
+              if (height > 0) barHeight = height
+            }
+            if (source === null || !source.isConnected || !content.contains(source)) {
+              source = findPinnedMessageSource(content, anchorKey)
+              sourceScroller = null
+            }
+            if (
+              source !== null
+              && (sourceScroller === null || !sourceScroller.isConnected || !sourceScroller.contains(source))
+            ) {
+              sourceScroller = scrollContainerOf(source)
+            }
+            if (composerSeat === null || !composerSeat.isConnected) {
+              composerSeat = content.querySelector('[data-composer-seat]')
+            }
+            const inFrame = source !== null && sourceScroller !== null
+              ? isChatMessageInFrame(source, sourceScroller, composerSeat, barVisible ? barHeight : 0)
+              : false
+            if (inFrame && barVisible) {
+              bar.setAttribute('data-hidden', '')
+              barVisible = false
+              scheduleCheck()
+            } else if (!inFrame && !barVisible) {
+              bar.removeAttribute('data-hidden')
+              barVisible = true
+              const height = bar.getBoundingClientRect().height
+              if (height > 0) barHeight = height
+              scheduleCheck()
+            }
+          }
+
           const findAside = () => content.querySelector('[data-chat-aside]')
           const asideConnected = () => currentAside !== null
             && currentAside.isConnected
@@ -5070,32 +5436,45 @@ window.__ModuleLoader__.load({
           }
           const observer = new MutationObserver(() => {
             if (disposed) return
+            const barWasConnected = bar.isConnected
             if (currentAside !== null && (!currentAside.isConnected || !content.contains(currentAside))) {
               currentAside = null
             }
             if (currentAside === null) {
               sync()
-              return
-            }
-            if (bar.parentElement !== currentAside.parentElement || bar.previousElementSibling !== currentAside) {
+            } else if (bar.parentElement !== currentAside.parentElement || bar.previousElementSibling !== currentAside) {
               const parent = currentAside.parentElement
               if (parent === null) {
                 currentAside = null
                 if (bar.parentElement !== null) bar.remove()
-                return
+              } else {
+                parent.insertBefore(bar, currentAside.nextSibling)
               }
-              parent.insertBefore(bar, currentAside.nextSibling)
             }
+            if (!barWasConnected && bar.isConnected) updateVisibility()
+            else scheduleCheck()
           })
           sync()
           observer.observe(content, { childList: true, subtree: true })
+          const onViewportChange = () => { scheduleCheck() }
+          content.addEventListener('scroll', onViewportChange, { capture: true, passive: true })
+          if (windowObject !== null) {
+            windowObject.addEventListener('resize', onViewportChange, { passive: true })
+          }
+          updateVisibility()
+          scheduleCheck()
           return () => {
             disposed = true
             observer.disconnect()
+            content.removeEventListener('scroll', onViewportChange, true)
+            if (windowObject !== null) {
+              windowObject.removeEventListener('resize', onViewportChange)
+            }
+            if (pendingFrame !== null && cancelFrame !== null) cancelFrame(pendingFrame)
             if (bar.parentElement !== null) bar.remove()
             if (style.parentElement !== null) style.remove()
           }
-        }, [message, sessionId])
+        }, [anchorKey, message, sessionId])
 
         return null
       }
@@ -6801,6 +7180,7 @@ window.__ModuleLoader__.load({
             ensure: mcp.ensure,
             release: mcp.release,
             refresh: mcp.refresh,
+            toggle: mcp.toggle,
           }
           ctx.slots.inject('main', () => ctx.slots.register({
             name: 'main',

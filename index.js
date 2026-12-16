@@ -3,7 +3,8 @@
  *
  * The browser half owns the sound cues, the sidebar order, the Workspace
  * search results, and the MCP server quick-view panel. Every profile also
- * exposes an authenticated GET route that summarizes MCP servers to that panel.
+ * exposes authenticated routes that summarize MCP servers to that panel and
+ * switch one of them on or off.
  * The Desktop app additionally draws a screen-wide "agent control" frame while
  * a GUI-driving `pwsh`/`bash` tool call is running: mouse, keyboard, window
  * moves, screenshots, and similar commands. The frame is a separate topmost,
@@ -56,6 +57,8 @@ const MAX_WARNING_SECONDS = 10
 const RESTART_DELAY_MS = 5000
 /** Same-origin API route the browser half uses to read the MCP server inventory. */
 const MCP_INVENTORY_PATH = '/api/harness-tweaks/mcp-servers'
+/** Same-origin API route the browser half uses to switch one MCP server. */
+const MCP_TOGGLE_PATH = '/api/harness-tweaks/mcp-servers/toggle'
 /** Same-origin API route the browser half uses for Git status and branches. */
 const GIT_STATUS_PATH = '/api/harness-tweaks/git'
 /** Same-origin API route the browser half uses for fixed simple Git actions. */
@@ -63,6 +66,7 @@ const GIT_ACTION_PATH = '/api/harness-tweaks/git/action'
 /** Same-origin API route the browser half uses for compact Session details. */
 const SESSION_DETAILS_PATH = '/api/harness-tweaks/session-details'
 /** Loader modules that each describe one MCP server. */
+const MCP_MANAGER_MODULE = '@deepseek-ai/dsh-mcp-manager'
 const MCP_CLIENT_MODULE = '@deepseek-ai/dsh-mcp-client'
 const MCP_SERVER_ROW_MODULE = '@deepseek-ai/dsh-mcp-manager/server'
 /** Cordis Fiber states, mirrored here so the Host half needs no runtime import. */
@@ -159,7 +163,8 @@ async function directEntryStatus(entry) {
 }
 
 /**
- * Collect every MCP server this Host knows about:
+ * Collect every MCP server this Host knows about, along with whether the panel
+ * can switch it and which service would carry that switch:
  * - manager entries (configured manager servers and plugin-registered ones),
  * - standalone `dsh-mcp-manager/server` rows, including disabled ones,
  * - direct `dsh-mcp-client` entries, which bypass the manager.
@@ -171,16 +176,20 @@ async function collectMcpServers(scope) {
   const clientEntries = []
   const serverRows = []
   const metadata = new Map()
+  let managerEntry
   for (const entry of entries) {
     const moduleName = entry?.options?.name
     if (moduleName === MCP_CLIENT_MODULE) clientEntries.push(entry)
     else if (moduleName === MCP_SERVER_ROW_MODULE) serverRows.push(entry)
+    else if (moduleName === MCP_MANAGER_MODULE && managerEntry === undefined) managerEntry = entry
   }
 
   // Manager-configured entries keep their transport data in the manager's config.
+  let configuredServers
   try {
     const configured = scope.mcpManager?.config?.servers?.get?.()
     if (isRecord(configured)) {
+      configuredServers = configured
       for (const [name, config] of Object.entries(configured)) {
         if (isRecord(config)) metadata.set(name, mcpTargetOf(config))
       }
@@ -188,9 +197,22 @@ async function collectMcpServers(scope) {
   } catch {
     // The manager may still be reconciling; its list below remains authoritative.
   }
+  const rowByName = new Map()
   for (const entry of serverRows) {
-    metadata.set(mcpNameOf(entry, entryConfig(entry)), mcpTargetOf(entryConfig(entry)))
+    const name = mcpNameOf(entry, entryConfig(entry))
+    metadata.set(name, mcpTargetOf(entryConfig(entry)))
+    if (!rowByName.has(name)) rowByName.set(name, entry)
   }
+
+  // Server rows and standalone clients are switched through the plugin manager.
+  // Servers kept in the manager's own `servers` dictionary are switched through
+  // the Settings form, which is where DSH exposes its volatile config fields.
+  const canSwitchPlugin = typeof scope.get?.('pluginManager')?.setPluginEnabled === 'function'
+  const managerId = typeof managerEntry?.options?.id === 'string' && managerEntry.options.id !== ''
+    ? managerEntry.options.id
+    : ''
+  const canSwitchConfigured = managerId !== '' && typeof scope.get?.('settings')?.mutate === 'function'
+  const targets = new Map()
 
   const servers = []
   const managerNames = new Set()
@@ -206,8 +228,25 @@ async function collectMcpServers(scope) {
     managerNames.add(record.name)
     const meta = metadata.get(record.name)
     const status = isRecord(record.status) ? record.status : { state: 'unknown' }
+    const id = 'manager:' + record.name
+    let target
+    if (configuredServers !== undefined && Object.hasOwn(configuredServers, record.name)) {
+      if (canSwitchConfigured) target = { kind: 'configured', ns: managerId, name: record.name }
+    } else if (configuredServers !== undefined) {
+      const row = rowByName.get(record.name)
+      if (
+        row !== undefined
+        && canSwitchPlugin
+        && fiberPhaseOf(row) === FIBER_ACTIVE
+        && typeof row.id === 'string'
+        && row.id !== ''
+      ) {
+        target = { kind: 'plugin', entryId: row.id }
+      }
+    }
+    if (target !== undefined) targets.set(id, target)
     servers.push({
-      id: 'manager:' + record.name,
+      id,
       name: record.name,
       source: 'manager',
       enabled: status.state !== 'disabled',
@@ -215,6 +254,7 @@ async function collectMcpServers(scope) {
       target: meta?.target ?? '',
       tools: typeof status.toolCount === 'number' ? status.toolCount : null,
       status,
+      canToggle: target !== undefined,
     })
   }
 
@@ -226,8 +266,13 @@ async function collectMcpServers(scope) {
     seenRows.add(name)
     const meta = mcpTargetOf(config)
     const direct = await directEntryStatus(entry)
+    const id = 'row:' + String(entry?.id ?? name)
+    const target = canSwitchPlugin && typeof entry?.id === 'string' && entry.id !== ''
+      ? { kind: 'plugin', entryId: entry.id }
+      : undefined
+    if (target !== undefined) targets.set(id, target)
     servers.push({
-      id: 'row:' + String(entry?.id ?? name),
+      id,
       name,
       source: 'manager',
       enabled: entry?.disabled !== true,
@@ -235,6 +280,7 @@ async function collectMcpServers(scope) {
       target: meta.target,
       tools: direct.tools,
       status: direct.status,
+      canToggle: target !== undefined,
     })
   }
 
@@ -243,8 +289,13 @@ async function collectMcpServers(scope) {
     const name = mcpNameOf(entry, config)
     const meta = mcpTargetOf(config)
     const direct = await directEntryStatus(entry)
+    const id = 'client:' + String(entry?.id ?? name)
+    const target = canSwitchPlugin && typeof entry?.id === 'string' && entry.id !== ''
+      ? { kind: 'plugin', entryId: entry.id }
+      : undefined
+    if (target !== undefined) targets.set(id, target)
     servers.push({
-      id: 'client:' + String(entry?.id ?? name),
+      id,
       name,
       source: 'client',
       enabled: entry?.disabled !== true,
@@ -252,11 +303,95 @@ async function collectMcpServers(scope) {
       target: meta.target,
       tools: direct.tools,
       status: direct.status,
+      canToggle: target !== undefined,
     })
   }
 
   servers.sort((left, right) => left.name.localeCompare(right.name) || left.source.localeCompare(right.source))
-  return { servers, at: Date.now() }
+  return { servers, at: Date.now(), targets }
+}
+
+/** Trim a diagnostic for the panel, without passing control characters through. */
+function mcpDiagnostic(value) {
+  if (typeof value !== 'string') return ''
+  return value.replace(/\s+/gu, ' ').trim().slice(0, 300)
+}
+
+/** Turn the plugin manager's runtime outcome into the panel's switch answer. */
+function pluginSwitchAnswer(result, enabled) {
+  switch (result?.application) {
+    case 'applied':
+      return { status: 200, body: { ok: true, changed: result.changed !== false, enabled } }
+    case 'restart-required':
+      return { status: 409, body: { ok: false, code: 'restart-required' } }
+    case 'overridden':
+      return { status: 409, body: { ok: false, code: 'overridden' } }
+    default: {
+      const detail = mcpDiagnostic(result?.error?.diagnostic ?? result?.error?.code ?? '')
+      return { status: 500, body: { ok: false, code: 'failed', detail } }
+    }
+  }
+}
+
+/**
+ * Switch one MCP server on or off. The inventory is read again so a stale
+ * panel cannot toggle a server that was renamed, removed, or moved to another
+ * source, and the target is chosen from that fresh read.
+ */
+async function setMcpServerEnabled(scope, id, enabled) {
+  const inventory = await collectMcpServers(scope)
+  const server = inventory.servers.find(candidate => candidate.id === id)
+  if (server === undefined) return { status: 404, body: { ok: false, code: 'not-found' } }
+  const target = inventory.targets.get(id)
+  if (target === undefined) return { status: 409, body: { ok: false, code: 'not-toggleable' } }
+  if (server.enabled === enabled) return { status: 200, body: { ok: true, changed: false, enabled } }
+
+  if (target.kind === 'plugin') {
+    const pluginManager = scope.get('pluginManager')
+    if (typeof pluginManager?.setPluginEnabled !== 'function') {
+      return { status: 503, body: { ok: false, code: 'unavailable' } }
+    }
+    let result
+    try {
+      result = await pluginManager.setPluginEnabled(target.entryId, enabled)
+    } catch (error) {
+      return {
+        status: 500,
+        body: {
+          ok: false,
+          code: 'failed',
+          detail: mcpDiagnostic(error instanceof Error ? error.message : String(error)),
+        },
+      }
+    }
+    return pluginSwitchAnswer(result, enabled)
+  }
+
+  if (target.kind === 'configured') {
+    const settings = scope.get('settings')
+    if (typeof settings?.mutate !== 'function') {
+      return { status: 503, body: { ok: false, code: 'unavailable' } }
+    }
+    try {
+      await settings.mutate(target.ns, [{
+        op: 'set',
+        path: ['servers', target.name, 'enabled'],
+        value: enabled,
+      }])
+    } catch (error) {
+      return {
+        status: 500,
+        body: {
+          ok: false,
+          code: 'failed',
+          detail: mcpDiagnostic(error instanceof Error ? error.message : String(error)),
+        },
+      }
+    }
+    return { status: 200, body: { ok: true, changed: true, enabled } }
+  }
+
+  return { status: 500, body: { ok: false, code: 'failed' } }
 }
 
 /** Reply with one no-store JSON document. */
@@ -268,8 +403,9 @@ function jsonResponse(value, status = 200) {
 }
 
 /**
- * Register the authenticated same-origin inventory route. Connection admits
- * only the owner Peer, so unrelated browser pages cannot read the list.
+ * Register the authenticated same-origin inventory and switch routes.
+ * Connection admits only the owner Peer, so unrelated browser pages cannot
+ * read the list or switch a server.
  */
 function registerMcpInventory(ctx) {
   ctx.inject(['connection', 'mcpManager', 'loader'], (scope) => {
@@ -279,13 +415,43 @@ function registerMcpInventory(ctx) {
       requestBody: 'buffered',
       fetch: async () => {
         try {
-          return jsonResponse(await collectMcpServers(scope))
+          const { servers, at } = await collectMcpServers(scope)
+          return jsonResponse({ servers, at })
         } catch (error) {
           console.warn('[harness-tweaks] MCP server inventory failed:', error)
           return jsonResponse({ error: 'mcp inventory failed' }, 500)
         }
       },
     }), 'harness-tweaks: MCP server inventory')
+
+    scope.effect(() => scope.connection.fetch.register({
+      path: MCP_TOGGLE_PATH,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: async (request) => {
+        let payload
+        try {
+          payload = await request.json()
+        } catch {
+          return jsonResponse({ ok: false, code: 'invalid-request' }, 400)
+        }
+        const id = typeof payload?.id === 'string' ? payload.id : ''
+        if (id === '' || id.length > 500 || typeof payload?.enabled !== 'boolean') {
+          return jsonResponse({ ok: false, code: 'invalid-request' }, 400)
+        }
+        try {
+          const answer = await setMcpServerEnabled(scope, id, payload.enabled)
+          return jsonResponse(answer.body, answer.status)
+        } catch (error) {
+          console.warn('[harness-tweaks] MCP server switch failed:', error)
+          return jsonResponse({
+            ok: false,
+            code: 'failed',
+            detail: mcpDiagnostic(error instanceof Error ? error.message : String(error)),
+          }, 500)
+        }
+      },
+    }), 'harness-tweaks: MCP server switches')
   })
 }
 
