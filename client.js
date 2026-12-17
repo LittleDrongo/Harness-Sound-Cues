@@ -46,6 +46,13 @@
  *    a headless Session-header utility mounts it as a sticky child of the Chat
  *    frame.
  *
+ * 9. An interactive Terminal view directly after the Details tab. It uses the
+ *    Host's terminal controller (the same PTY stack as DSH's sidebar terminal)
+ *    to run the operating system's default shell in the Session's workspace.
+ *    The xterm.js screen is a package-local chunk that loads only when this
+ *    tab opens; the process survives leaving the tab and page reload while
+ *    its Host terminal remains available.
+ *
  * The plugin page lists one switch per behavior. While a sorting switch is on,
  * the matching manual drag is refused and the sidebar cannot be left in its
  * manual order.
@@ -116,6 +123,14 @@ window.__ModuleLoader__.load({
     const GIT_ACTION_URL = '/api/harness-tweaks/git/action'
     /** Same-origin authenticated endpoint that reads compact Session facts. */
     const SESSION_DETAILS_URL = '/api/harness-tweaks/session-details'
+    /** Conversation view id and per-Session model key of the dedicated Terminal tab. */
+    const TERMINAL_VIEW_ID = 'harness-tweaks-terminal'
+    /** Bounds and fallback of the adjustable terminal font size, in CSS pixels. */
+    const TERMINAL_FONT_SIZE_MIN = 10
+    const TERMINAL_FONT_SIZE_MAX = 24
+    const DEFAULT_TERMINAL_FONT_SIZE = 14
+    /** Browser-local persistence prefix for one Session's nested Terminal tabs. */
+    const TERMINAL_TABS_STORAGE_PREFIX = 'dsh.harness-tweaks.terminal-tabs.v1.'
     /** How often the open Git toolbar refreshes its status, in milliseconds. */
     const GIT_REFRESH_MS = 5000
     /** Preferred width of the Git action popover. */
@@ -231,6 +246,16 @@ window.__ModuleLoader__.load({
       if (settings === null || typeof settings !== 'object') return false
       if (settings.sessionDetails === false) return false
       return SESSION_DETAILS_BLOCKS.some(block => settings.sessionDetailsBlocks?.[block.id] !== false)
+    }
+
+    /**
+     * Clamp the terminal font size read from storage or adjusted in the toolbar.
+     * @param value - candidate size in pixels.
+     * @returns an integer from 10 through 24.
+     */
+    function terminalFontSizeOf(value) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_TERMINAL_FONT_SIZE
+      return Math.min(TERMINAL_FONT_SIZE_MAX, Math.max(TERMINAL_FONT_SIZE_MIN, Math.round(value)))
     }
 
     /**
@@ -530,6 +555,40 @@ window.__ModuleLoader__.load({
         'details.context.system': 'system',
         'details.context.tools': 'tools',
         'details.context.messages': 'messages',
+        'terminal.title': 'Terminal',
+        'terminal.settings.description': 'Interactive operating-system shell in the current Session workspace. Commands run with your user permissions, outside the agent sandbox.',
+        'terminal.settings.enable': 'Show the Terminal tab',
+        'terminal.loadingScreen': 'Loading terminal screen…',
+        'terminal.loadFailed': 'Could not load the terminal screen: {message}',
+        'terminal.retryLoad': 'Retry',
+        'terminal.loading': 'Reading terminal environment…',
+        'terminal.creating': 'Starting the terminal…',
+        'terminal.connecting': 'Connecting…',
+        'terminal.disconnected': 'Disconnected.',
+        'terminal.reconnect': 'Reconnect',
+        'terminal.retry': 'Retry',
+        'terminal.readonly': 'This terminal is read-only while another tab owns input.',
+        'terminal.control': 'Take control',
+        'terminal.closed': 'Terminal closed.',
+        'terminal.exited': 'Process exited ({code})',
+        'terminal.failed': 'Terminal error: {message}',
+        'terminal.unavailable': 'Terminal unavailable',
+        'terminal.new': 'New terminal',
+        'terminal.missing': 'This terminal no longer exists. Start a new terminal.',
+        'terminal.issue.inputFull': 'The input buffer is full. Reconnect and try again.',
+        'terminal.issue.attachmentEnded': 'The terminal connection ended. Reconnect to continue.',
+        'terminal.issue.invalidOutput': 'The terminal screen could not be received. Reconnect to recover it.',
+        'terminal.issue.terminalLimit': 'The terminal limit has been reached. Close unused terminals and try again.',
+        'terminal.tabsLabel': 'Terminal sessions',
+        'terminal.sessionTab': 'Session {number}',
+        'terminal.newTab': 'New terminal session tab',
+        'terminal.closeTab': 'Close tab “{title}”',
+        'terminal.fontDecrease': 'Decrease terminal font size',
+        'terminal.fontIncrease': 'Increase terminal font size',
+        'terminal.fontSize': 'Terminal font size',
+        'terminal.fontSizeValue': '{size} px',
+        'terminal.emptyTitle': 'No terminal sessions',
+        'terminal.emptyHint': 'Use + or “New terminal” to create one.',
         'slash.title': 'Slash command button',
         'slash.description': 'Add a / button right after + in the composer to open the command menu, for example /compact.',
         'slash.button': 'Slash commands',
@@ -756,6 +815,40 @@ window.__ModuleLoader__.load({
         'details.context.system': 'система',
         'details.context.tools': 'инструменты',
         'details.context.messages': 'сообщения',
+        'terminal.title': 'Терминал',
+        'terminal.settings.description': 'Интерактивная консоль операционной системы в рабочей папке текущей сессии. Команды выполняются с правами вашего пользователя, вне песочницы агента.',
+        'terminal.settings.enable': 'Показывать вкладку «Терминал»',
+        'terminal.loadingScreen': 'Загрузка экрана терминала…',
+        'terminal.loadFailed': 'Не удалось загрузить экран терминала: {message}',
+        'terminal.retryLoad': 'Повторить',
+        'terminal.loading': 'Чтение окружения терминала…',
+        'terminal.creating': 'Запуск терминала…',
+        'terminal.connecting': 'Подключение…',
+        'terminal.disconnected': 'Соединение разорвано.',
+        'terminal.reconnect': 'Переподключиться',
+        'terminal.retry': 'Повторить',
+        'terminal.readonly': 'Терминал доступен только для чтения, пока вводом управляет другая вкладка.',
+        'terminal.control': 'Перехватить ввод',
+        'terminal.closed': 'Терминал закрыт.',
+        'terminal.exited': 'Процесс завершён ({code})',
+        'terminal.failed': 'Ошибка терминала: {message}',
+        'terminal.unavailable': 'Терминал недоступен',
+        'terminal.new': 'Новый терминал',
+        'terminal.missing': 'Этого терминала больше нет. Запустите новый терминал.',
+        'terminal.issue.inputFull': 'Буфер ввода заполнен. Переподключитесь и повторите попытку.',
+        'terminal.issue.attachmentEnded': 'Соединение с терминалом завершено. Переподключитесь, чтобы продолжить.',
+        'terminal.issue.invalidOutput': 'Не удалось получить экран терминала. Переподключитесь для восстановления.',
+        'terminal.issue.terminalLimit': 'Достигнут предел числа терминалов. Закройте неиспользуемые терминалы и повторите попытку.',
+        'terminal.tabsLabel': 'Сессии терминала',
+        'terminal.sessionTab': 'Сессия {number}',
+        'terminal.newTab': 'Новая вкладка терминала',
+        'terminal.closeTab': 'Закрыть вкладку «{title}»',
+        'terminal.fontDecrease': 'Уменьшить шрифт терминала',
+        'terminal.fontIncrease': 'Увеличить шрифт терминала',
+        'terminal.fontSize': 'Размер шрифта терминала',
+        'terminal.fontSizeValue': '{size} px',
+        'terminal.emptyTitle': 'Нет открытых сессий терминала',
+        'terminal.emptyHint': 'Нажмите «+» или «Новый терминал», чтобы создать сессию.',
         'slash.title': 'Кнопка команд /',
         'slash.description': 'Добавляет кнопку «/» сразу после «+» в поле ввода: открывает меню команд, например /compact.',
         'slash.button': 'Команды /',
@@ -982,6 +1075,40 @@ window.__ModuleLoader__.load({
         'details.context.system': '系统',
         'details.context.tools': '工具',
         'details.context.messages': '消息',
+        'terminal.title': '终端',
+        'terminal.settings.description': '在当前会话的工作空间中打开交互式操作系统终端。命令以您的用户权限运行，不受代理沙箱限制。',
+        'terminal.settings.enable': '显示“终端”标签页',
+        'terminal.loadingScreen': '正在加载终端屏幕…',
+        'terminal.loadFailed': '无法加载终端屏幕：{message}',
+        'terminal.retryLoad': '重试',
+        'terminal.loading': '正在读取终端环境…',
+        'terminal.creating': '正在启动终端…',
+        'terminal.connecting': '正在连接…',
+        'terminal.disconnected': '连接已断开。',
+        'terminal.reconnect': '重新连接',
+        'terminal.retry': '重试',
+        'terminal.readonly': '另一个标签页拥有输入控制，此终端当前只读。',
+        'terminal.control': '接管控制',
+        'terminal.closed': '终端已关闭。',
+        'terminal.exited': '进程已退出（{code}）',
+        'terminal.failed': '终端错误：{message}',
+        'terminal.unavailable': '终端不可用',
+        'terminal.new': '新建终端',
+        'terminal.missing': '此终端已不存在。请新建终端。',
+        'terminal.issue.inputFull': '输入缓冲区已满。请重新连接后重试。',
+        'terminal.issue.attachmentEnded': '终端连接已结束。请重新连接以继续。',
+        'terminal.issue.invalidOutput': '无法接收终端屏幕。请重新连接以恢复。',
+        'terminal.issue.terminalLimit': '终端数量已达上限。请关闭不用的终端后重试。',
+        'terminal.tabsLabel': '终端会话',
+        'terminal.sessionTab': '会话 {number}',
+        'terminal.newTab': '新建终端会话标签页',
+        'terminal.closeTab': '关闭标签页“{title}”',
+        'terminal.fontDecrease': '减小终端字号',
+        'terminal.fontIncrease': '增大终端字号',
+        'terminal.fontSize': '终端字号',
+        'terminal.fontSizeValue': '{size} px',
+        'terminal.emptyTitle': '没有打开的终端会话',
+        'terminal.emptyHint': '点击“+”或“新建终端”来创建会话。',
         'slash.title': '斜杠命令按钮',
         'slash.description': '在输入框的“+”后添加“/”按钮，用于打开斜杠命令菜单，例如 /compact。',
         'slash.button': '斜杠命令',
@@ -1031,6 +1158,8 @@ window.__ModuleLoader__.load({
         gitDefault: DEFAULT_GIT_ACTION,
         sessionDetails: true,
         sessionDetailsBlocks: normalizeSessionDetailsBlocks(),
+        terminalTab: true,
+        terminalFontSize: DEFAULT_TERMINAL_FONT_SIZE,
         slashCommands: true,
         pinCurrentMessage: true,
       }
@@ -1053,6 +1182,8 @@ window.__ModuleLoader__.load({
           gitDefault: normalizeGitDefault(parsed?.gitDefault, gitCommands),
           sessionDetails: parsed?.sessionDetails !== false,
           sessionDetailsBlocks,
+          terminalTab: parsed?.terminalTab !== false,
+          terminalFontSize: terminalFontSizeOf(parsed?.terminalFontSize),
           slashCommands: parsed?.slashCommands !== false,
           pinCurrentMessage: parsed?.pinCurrentMessage !== false,
         }
@@ -1128,6 +1259,12 @@ window.__ModuleLoader__.load({
           if (patch.sessionDetails !== undefined) {
             next.sessionDetails = patch.sessionDetails !== false
           }
+          if (patch.terminalTab !== undefined) {
+            next.terminalTab = patch.terminalTab !== false
+          }
+          if (patch.terminalFontSize !== undefined) {
+            next.terminalFontSize = terminalFontSizeOf(patch.terminalFontSize)
+          }
           if (patch.slashCommands !== undefined) {
             next.slashCommands = patch.slashCommands !== false
           }
@@ -1147,6 +1284,8 @@ window.__ModuleLoader__.load({
             && next.gitDefault === current.gitDefault
             && next.sessionDetails === current.sessionDetails
             && sameSessionDetailsBlocks(next.sessionDetailsBlocks, current.sessionDetailsBlocks)
+            && next.terminalTab === current.terminalTab
+            && next.terminalFontSize === current.terminalFontSize
             && next.slashCommands === current.slashCommands
             && next.pinCurrentMessage === current.pinCurrentMessage
           ) return
@@ -1815,6 +1954,16 @@ window.__ModuleLoader__.load({
                 })
               },
             })),
+          ),
+          React.createElement('section', { style: styles.frameGroup },
+            React.createElement('div', { style: styles.frameHeading }, t('terminal.title')),
+            React.createElement('div', { style: styles.frameDescription }, t('terminal.settings.description')),
+            React.createElement(ToggleRow, {
+              title: t('terminal.settings.enable'),
+              description: '',
+              checked: current.terminalTab,
+              onChange: value => { settings.update({ terminalTab: value }) },
+            }),
           ),
           React.createElement(ToggleRow, {
             title: t('slash.title'),
@@ -4865,6 +5014,289 @@ window.__ModuleLoader__.load({
       }
     `
 
+    /** CSS for the full-height workspace Terminal view. */
+    const TERMINAL_TAB_CSS = `
+      .ht-terminal {
+        isolation: isolate;
+        display: flex;
+        flex-direction: column;
+        box-sizing: border-box;
+        width: 100%;
+        height: 100%;
+        min-height: 0;
+        overflow: hidden;
+        padding: 8px calc(var(--dsh-composer-side-clearance, 16px) + 16px) calc(8px + var(--dsh-composer-height, 152px));
+        background: var(--dsw-alias-bg-base);
+        color: var(--dsw-alias-label-primary);
+        font-size: var(--dsh-content-font-size, 14px);
+        line-height: 1.4;
+      }
+      .ht-terminal-inner {
+        display: flex;
+        flex: 1 1 0;
+        flex-direction: column;
+        box-sizing: border-box;
+        width: min(100%, var(--dsh-chat-content-width, 100%));
+        min-width: 0;
+        min-height: 0;
+        margin-inline: auto;
+      }
+      .ht-terminal-toolbar {
+        display: flex;
+        flex: none;
+        align-items: center;
+        gap: 8px;
+        box-sizing: border-box;
+        min-width: 0;
+        margin-bottom: 6px;
+        padding-bottom: 2px;
+        border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+        color: var(--dsw-alias-label-secondary);
+        font-size: 12px;
+        line-height: 18px;
+      }
+      .ht-terminal-tabs-wrap {
+        display: flex;
+        flex: 1 1 auto;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+      }
+      .ht-terminal-tabs {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        min-width: 0;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: thin;
+      }
+      .ht-terminal-tab {
+        position: relative;
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        box-sizing: border-box;
+        height: 30px;
+        border: 0.5px solid transparent;
+        border-radius: 7px 7px 0 0;
+        color: var(--dsw-alias-label-secondary);
+        background: transparent;
+      }
+      .ht-terminal-tab:hover {
+        background: var(--dsw-alias-interactive-bg-hover);
+        color: var(--dsw-alias-label-primary);
+      }
+      .ht-terminal-tab[data-active] {
+        border-color: var(--dsw-alias-border-l2);
+        background: var(--dsw-alias-bg-layer-2);
+        color: var(--dsw-alias-label-primary);
+      }
+      .ht-terminal-tab[data-active]::after {
+        position: absolute;
+        right: 26px;
+        bottom: -0.5px;
+        left: 6px;
+        height: 2px;
+        border-radius: 2px 2px 0 0;
+        background: var(--dsw-alias-state-business-primary);
+        content: '';
+      }
+      .ht-terminal-tab-main {
+        display: block;
+        min-width: 0;
+        max-width: 150px;
+        margin: 0;
+        padding: 4px 4px 4px 10px;
+        overflow: hidden;
+        border: 0;
+        border-radius: 7px 0 0 0;
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+        font: inherit;
+        text-align: left;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .ht-terminal-tab-close {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        justify-content: center;
+        box-sizing: border-box;
+        width: 24px;
+        height: 100%;
+        margin: 0;
+        padding: 0 4px 1px 2px;
+        border: 0;
+        border-radius: 0 7px 0 0;
+        background: transparent;
+        color: var(--dsw-alias-label-tertiary);
+        cursor: pointer;
+        font: inherit;
+        font-size: 15px;
+        line-height: 1;
+      }
+      .ht-terminal-tab-close:hover {
+        background: var(--dsw-alias-interactive-bg-hover);
+        color: var(--dsw-alias-label-primary);
+      }
+      .ht-terminal-tool {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        justify-content: center;
+        box-sizing: border-box;
+        min-width: 28px;
+        height: 28px;
+        margin: 0;
+        padding: 0 6px;
+        border: 0.5px solid var(--dsw-alias-border-l2);
+        border-radius: 7px;
+        background: transparent;
+        color: var(--dsw-alias-label-secondary);
+        cursor: pointer;
+        font: inherit;
+        font-size: 11px;
+        line-height: 1;
+      }
+      .ht-terminal-tool:hover:not(:disabled) {
+        background: var(--dsw-alias-interactive-bg-hover);
+        color: var(--dsw-alias-label-primary);
+      }
+      .ht-terminal-tool:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      .ht-terminal-tool:focus-visible,
+      .ht-terminal-tab-main:focus-visible,
+      .ht-terminal-tab-close:focus-visible {
+        outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+        outline-offset: 2px;
+      }
+      .ht-terminal-tool-plus {
+        padding: 0 5px 2px;
+        font-size: 16px;
+      }
+      .ht-terminal-toolbar-end {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        gap: 4px;
+      }
+      .ht-terminal-font-size {
+        min-width: 44px;
+        color: var(--dsw-alias-label-tertiary);
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        text-align: center;
+        white-space: nowrap;
+      }
+      .ht-terminal-body {
+        display: flex;
+        flex: 1 1 0;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+      }
+      .ht-terminal-status {
+        display: flex;
+        flex: none;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        box-sizing: border-box;
+        min-height: 36px;
+        padding: 5px 12px;
+        border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+        background: var(--dsw-alias-bg-layer-2);
+        color: var(--dsw-alias-label-secondary);
+        font-size: 12px;
+        line-height: 1.4;
+      }
+      .ht-terminal-button {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 2px 10px;
+        border: 0.5px solid var(--dsw-alias-border-l2);
+        border-radius: 6px;
+        background: transparent;
+        color: var(--dsw-alias-label-primary);
+        cursor: pointer;
+        font: inherit;
+        font-size: 12px;
+        line-height: 18px;
+      }
+      .ht-terminal-button:not(.ht-terminal-button-primary):hover {
+        background: var(--dsw-alias-interactive-bg-hover);
+      }
+      .ht-terminal-button:focus-visible {
+        outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+        outline-offset: 2px;
+      }
+      .ht-terminal-button-primary {
+        border-color: transparent;
+        background: var(--dsw-alias-brand-primary);
+        color: var(--dsw-alias-bg-base);
+      }
+      .ht-terminal-button-primary:hover {
+        opacity: 0.88;
+      }
+      .ht-terminal-loaderror {
+        display: flex;
+        flex: none;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 12px;
+        background: var(--dsw-alias-bg-layer-2);
+        color: var(--dsw-alias-state-error-primary);
+        font-size: 12px;
+        line-height: 1.45;
+      }
+      .ht-terminal-loaderror-text {
+        min-width: 0;
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .ht-terminal-error {
+        flex: none;
+        margin: 0;
+        padding: 10px 12px;
+        background: var(--dsw-alias-bg-layer-2);
+        color: var(--dsw-alias-state-error-primary);
+        font-size: 12px;
+        line-height: 1.45;
+        overflow-wrap: anywhere;
+      }
+      .ht-terminal-empty {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        min-height: 0;
+        padding: 24px;
+        background: var(--dsw-alias-bg-base);
+        color: var(--dsw-alias-label-secondary);
+        text-align: center;
+      }
+      .ht-terminal-empty-text {
+        max-width: 42ch;
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .ht-terminal-empty-title {
+        margin: 0;
+        color: var(--dsw-alias-label-primary);
+        font-size: 14px;
+        font-weight: 500;
+        line-height: 1.4;
+      }
+    `
+
     /** CSS for the composer slash-command button beside the built-in + menu. */
     const SLASH_COMMAND_CSS = `
       .ht-slash-button {
@@ -6566,6 +6998,643 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // ---- Workspace Terminal tab ------------------------------------------
+
+    /**
+     * Keep the dedicated Terminal views retained alongside sidebar terminals.
+     * The shared web terminal service only grants a window hold to entries in
+     * the sidebar's open-tab inventory, so the inventory writer is wrapped to
+     * append this tab's entries atomically on every publish. That avoids a
+     * hold-release gap when the sidebar plugin republishes its own list.
+     * @param ctx - root Client context with webTerminals and sidebarRight.
+     * @returns Session state persistence, view lookup, close and lifetime installation.
+     */
+    function createConversationTerminalRuntime(ctx) {
+      const retained = new Map()
+      const stateCache = new Map()
+      let disposed = false
+
+      /** Make one browser-local tab identity. */
+      const makeTabId = () => {
+        try {
+          if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+        } catch {
+          // A browser without Web Crypto falls through to the local generator.
+        }
+        return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
+      }
+
+      /** Attach the stable view and binding identities derived from one tab id. */
+      const describeTab = (sessionId, id, number) => ({
+        id,
+        number,
+        viewKey: TERMINAL_VIEW_ID + ':' + id,
+        contentId: TERMINAL_VIEW_ID + ':' + sessionId + ':' + id,
+      })
+
+      /** Validate a persisted Session state and rebuild its derived identities. */
+      const normalizeState = (sessionId, value) => {
+        const source = Array.isArray(value?.tabs) ? value.tabs : []
+        const tabs = []
+        const seen = new Set()
+        for (const raw of source) {
+          if (raw === null || typeof raw !== 'object') continue
+          const id = typeof raw.id === 'string' ? raw.id.trim() : ''
+          if (id === '' || seen.has(id)) continue
+          seen.add(id)
+          const number = typeof raw.number === 'number' && Number.isFinite(raw.number) && raw.number > 0
+            ? Math.floor(raw.number)
+            : tabs.length + 1
+          tabs.push(describeTab(sessionId, id, number))
+        }
+        const activeId = typeof value?.activeId === 'string' && tabs.some(tab => tab.id === value.activeId)
+          ? value.activeId
+          : (tabs[0]?.id ?? null)
+        return { tabs, activeId }
+      }
+
+      const storageKeyOf = sessionId => TERMINAL_TABS_STORAGE_PREFIX + sessionId
+
+      /** Read one Session's persisted tab list; null means no state was saved yet. */
+      const readStored = (sessionId) => {
+        if (typeof localStorage === 'undefined') return null
+        try {
+          const raw = localStorage.getItem(storageKeyOf(sessionId))
+          if (raw === null || raw === '') return null
+          const parsed = JSON.parse(raw)
+          return parsed !== null && typeof parsed === 'object' ? parsed : null
+        } catch {
+          return null
+        }
+      }
+
+      /** Persist one Session's tab list, including an intentional empty list. */
+      const writeStored = (sessionId, state) => {
+        if (typeof localStorage === 'undefined') return
+        try {
+          localStorage.setItem(storageKeyOf(sessionId), JSON.stringify({
+            version: 1,
+            tabs: state.tabs.map(tab => ({ id: tab.id, number: tab.number })),
+            activeId: state.activeId,
+          }))
+        } catch (error) {
+          console.warn('[harness-tweaks] terminal tab state save failed:', error)
+        }
+      }
+
+      /** Replace the held terminal entries for one Session. */
+      const remember = (sessionId, tabs) => {
+        if (tabs.length === 0) {
+          retained.delete(sessionId)
+          return
+        }
+        retained.set(sessionId, tabs.map(tab => ({ tabId: tab.viewKey, contentId: tab.contentId })))
+      }
+
+      /** Read the sidebar's current terminal-only open-tab inventory. */
+      const sidebarTerminalTabs = () => {
+        const sidebarRight = ctx.get('sidebarRight')
+        const open = typeof sidebarRight?.openTabs?.getSnapshot === 'function'
+          ? sidebarRight.openTabs.getSnapshot()
+          : null
+        if (!Array.isArray(open)) return []
+        return open.filter(tab => (
+          tab !== null
+          && typeof tab === 'object'
+          && tab.kind === 'terminal'
+          && typeof tab.sessionId === 'string'
+          && typeof tab.tabId === 'string'
+          && typeof tab.contentId === 'string'
+        ))
+      }
+
+      /** Append all retained Terminal tabs without duplicating existing entries. */
+      const withOurTabs = (tabs) => {
+        const list = Array.isArray(tabs) ? tabs : []
+        if (retained.size === 0) return list
+        const seen = new Set()
+        for (const tab of list) {
+          if (tab !== null && typeof tab === 'object') {
+            seen.add(String(tab.sessionId) + '\u0000' + String(tab.contentId))
+          }
+        }
+        const extra = []
+        for (const [sessionId, sessionTabs] of retained) {
+          for (const tab of sessionTabs) {
+            const key = sessionId + '\u0000' + tab.contentId
+            if (seen.has(key)) continue
+            seen.add(key)
+            extra.push({ sessionId, tabId: tab.tabId, contentId: tab.contentId })
+          }
+        }
+        return extra.length === 0 ? list : [...list, ...extra]
+      }
+
+      /** Publish the current sidebar inventory through the wrapped writer. */
+      const publish = () => {
+        if (disposed) return
+        const webTerminals = ctx.get('webTerminals')
+        if (webTerminals === undefined || webTerminals === null || typeof webTerminals.retainTabs !== 'function') return
+        try {
+          webTerminals.retainTabs(sidebarTerminalTabs())
+        } catch (error) {
+          console.warn('[harness-tweaks] terminal retention failed:', error)
+        }
+      }
+
+      /** Build a fresh tab descriptor with the next display number. */
+      const makeTab = (sessionId, number) => describeTab(sessionId, makeTabId(), number)
+
+      /** Re-register Session state recovered from storage before its view first mounts. */
+      const scanStoredSessions = () => {
+        if (typeof localStorage === 'undefined') return
+        try {
+          const keys = []
+          for (let index = 0; index < localStorage.length; index += 1) {
+            const key = localStorage.key(index)
+            if (typeof key === 'string' && key.startsWith(TERMINAL_TABS_STORAGE_PREFIX)) keys.push(key)
+          }
+          for (const key of keys) {
+            const sessionId = key.slice(TERMINAL_TABS_STORAGE_PREFIX.length)
+            if (sessionId === '') continue
+            const stored = readStored(sessionId)
+            if (stored === null) continue
+            const state = normalizeState(sessionId, stored)
+            stateCache.set(sessionId, state)
+            remember(sessionId, state.tabs)
+          }
+        } catch {
+          // Storage can be unavailable in private or embedded contexts.
+        }
+      }
+
+      /**
+       * Read one Session's nested tabs. A Session with no saved state creates its
+       * first terminal once; a saved empty list stays empty on later openings.
+       * @param sessionId - owning Session.
+       * @returns the normalized tabs and active tab id.
+       */
+      const readSession = (sessionId) => {
+        const cached = stateCache.get(sessionId)
+        if (cached !== undefined) {
+          remember(sessionId, cached.tabs)
+          publish()
+          return cached
+        }
+        const stored = readStored(sessionId)
+        let state
+        if (stored === null) {
+          const webTerminals = ctx.get('webTerminals')
+          if (webTerminals !== undefined && webTerminals !== null && typeof webTerminals.close === 'function') {
+            try {
+              webTerminals.close(sessionId, TERMINAL_VIEW_ID, TERMINAL_VIEW_ID + ':' + sessionId)
+            } catch {
+              // Clearing an older single-tab terminal must never block the new state.
+            }
+          }
+          const tab = makeTab(sessionId, 1)
+          state = { tabs: [tab], activeId: tab.id }
+        } else {
+          state = normalizeState(sessionId, stored)
+        }
+        stateCache.set(sessionId, state)
+        writeStored(sessionId, state)
+        remember(sessionId, state.tabs)
+        publish()
+        return state
+      }
+
+      /**
+       * Persist and retain a changed tab list or active selection.
+       * @param sessionId - owning Session.
+       * @param next - next tabs and active id.
+       * @returns the normalized saved state.
+       */
+      const saveSession = (sessionId, next) => {
+        const state = normalizeState(sessionId, next)
+        stateCache.set(sessionId, state)
+        writeStored(sessionId, state)
+        remember(sessionId, state.tabs)
+        publish()
+        return state
+      }
+
+      /** Create one fresh tab descriptor for a Session. */
+      const createTab = (sessionId, number) => makeTab(sessionId, number)
+
+      /**
+       * Resolve the shared web terminal view for one nested tab.
+       * @param sessionId - owning Session.
+       * @param tab - tab descriptor carrying its stable view and content ids.
+       * @returns the shared TerminalView model.
+       */
+      const viewFor = (sessionId, tab) => {
+        const webTerminals = ctx.get('webTerminals')
+        if (webTerminals === undefined || webTerminals === null || typeof webTerminals.view !== 'function') {
+          throw new Error('Terminal service is unavailable in this profile.')
+        }
+        return webTerminals.view(sessionId, tab.viewKey, tab.contentId)
+      }
+
+      /** Close a terminal's Host process and replace it inside the same tab. */
+      const restart = (sessionId, tab, previous) => {
+        const webTerminals = ctx.get('webTerminals')
+        if (webTerminals === undefined || webTerminals === null || typeof webTerminals.view !== 'function') {
+          throw new Error('Terminal service is unavailable in this profile.')
+        }
+        if (typeof webTerminals.close === 'function') {
+          webTerminals.close(sessionId, tab.viewKey, tab.contentId, previous?.id)
+        }
+        return webTerminals.view(sessionId, tab.viewKey, tab.contentId)
+      }
+
+      /** End one nested tab's Host terminal; removing the tab from state follows. */
+      const closeTerminal = (sessionId, tab) => {
+        const webTerminals = ctx.get('webTerminals')
+        if (webTerminals === undefined || webTerminals === null || typeof webTerminals.close !== 'function') return
+        try {
+          webTerminals.close(sessionId, tab.viewKey, tab.contentId)
+        } catch (error) {
+          console.warn('[harness-tweaks] terminal close failed:', error)
+        }
+      }
+
+      /** Release all window holds without touching the persisted tab state. */
+      const release = () => {
+        retained.clear()
+        publish()
+      }
+
+      return {
+        /** Wrap the inventory writer so every update includes our retained tabs. */
+        install() {
+          const webTerminals = ctx.get('webTerminals')
+          if (webTerminals === undefined || webTerminals === null || typeof webTerminals.retainTabs !== 'function') {
+            return () => {
+              retained.clear()
+              disposed = true
+            }
+          }
+          const original = webTerminals.retainTabs
+          const patched = tabs => original.call(webTerminals, withOurTabs(tabs))
+          webTerminals.retainTabs = patched
+          scanStoredSessions()
+          publish()
+          return () => {
+            const stillWrapped = webTerminals.retainTabs === patched
+            if (stillWrapped) webTerminals.retainTabs = original
+            retained.clear()
+            disposed = true
+            try {
+              if (stillWrapped) original.call(webTerminals, sidebarTerminalTabs())
+              else webTerminals.retainTabs(sidebarTerminalTabs())
+            } catch (error) {
+              console.warn('[harness-tweaks] terminal retention cleanup failed:', error)
+            }
+          }
+        },
+        readSession,
+        saveSession,
+        createTab,
+        viewFor,
+        restart,
+        closeTerminal,
+        release,
+      }
+    }
+
+    /**
+     * Build the Conversation Terminal view with nested terminal-session tabs,
+     * per-tab close controls and an adjustable font size. The xterm.js screen
+     * remains in the package-local lazy chunk loaded only when this tab opens.
+     * @param options.runtime - web terminal runtime created for this Client.
+     * @param options.settings - switch and font-size store.
+     * @returns the conversation view component.
+     */
+    function createTerminalTabView({ runtime, settings }) {
+      const ISSUE_KEYS = {
+        inputFull: 'terminal.issue.inputFull',
+        attachmentEnded: 'terminal.issue.attachmentEnded',
+        invalidOutput: 'terminal.issue.invalidOutput',
+        terminalLimit: 'terminal.issue.terminalLimit',
+      }
+
+      /**
+       * One mounted nested terminal. Switching nested tabs or leaving the outer
+       * Terminal tab only detaches this view; the Host process remains retained.
+       */
+      function TerminalSession({ sessionId, tab, screen, chunkLoading, chunkError, retryLoad, t, theme }) {
+        const [, setModelRevision] = React.useState(0)
+        const modelSlot = React.useRef({ tabKey: '', view: null })
+        if (modelSlot.current.tabKey !== tab.viewKey || modelSlot.current.view === null) {
+          modelSlot.current = { tabKey: tab.viewKey, view: runtime.viewFor(sessionId, tab) }
+        }
+        const model = modelSlot.current.view
+        const subscribeTerminal = React.useCallback(listener => model.state.subscribe(listener), [model])
+        const getTerminalState = React.useCallback(() => model.state.getSnapshot(), [model])
+        const state = React.useSyncExternalStore(subscribeTerminal, getTerminalState)
+
+        React.useEffect(() => model.mount(), [model])
+
+        const restartTerminal = React.useCallback(() => {
+          const previous = modelSlot.current.view
+          if (previous === null) return
+          try {
+            modelSlot.current = { tabKey: tab.viewKey, view: runtime.restart(sessionId, tab, previous) }
+            setModelRevision(value => value + 1)
+          } catch (error) {
+            console.warn('[harness-tweaks] terminal restart failed:', error)
+          }
+        }, [sessionId, tab])
+
+        const missing = state.issue === 'missingTerminal'
+        const ended = state.info?.state === 'exited' || state.phase === 'closed'
+        const retryable = !ended && (state.phase === 'failed' || state.phase === 'disconnected')
+        const readOnly = state.phase === 'connected'
+          && state.info?.state === 'running'
+          && !state.writable
+
+        let status = ''
+        if (chunkLoading && screen === null) status = t('terminal.loadingScreen')
+        else if (!missing) {
+          if (state.phase === 'idle' || state.phase === 'loading') status = t('terminal.loading')
+          else if (state.phase === 'creating') status = t('terminal.creating')
+          else if (state.phase === 'connecting') status = t('terminal.connecting')
+          else if (state.phase === 'disconnected') status = t('terminal.disconnected')
+          else if (state.info?.state === 'exited') {
+            status = t('terminal.exited', { code: String(state.info.exitCode ?? '—') })
+          } else if (state.info?.state === 'failed') status = t('terminal.unavailable')
+          else if (state.phase === 'closed') status = t('terminal.closed')
+        }
+
+        let errorText = ''
+        if (state.phase !== 'disconnected' && !missing) {
+          if (state.issue !== undefined) {
+            errorText = ISSUE_KEYS[state.issue] !== undefined
+              ? t(ISSUE_KEYS[state.issue])
+              : (typeof state.error === 'string' ? state.error : '')
+          } else if (typeof state.error === 'string' && state.error !== '') {
+            errorText = state.error
+          } else if (typeof state.info?.error === 'string') {
+            errorText = state.info.error
+          }
+        }
+
+        /** Render one small button matching the host's control styling. */
+        const button = (key, label, onClick, primary = false) => React.createElement('button', {
+          key,
+          type: 'button',
+          className: 'ht-terminal-button' + (primary ? ' ht-terminal-button-primary' : ''),
+          onClick,
+        }, label)
+
+        const statusChildren = []
+        if (status !== '') {
+          statusChildren.push(React.createElement('span', { key: 'text' }, status))
+        }
+        if (readOnly) {
+          statusChildren.push(React.createElement('span', { key: 'readonly' }, t('terminal.readonly')))
+          statusChildren.push(button('control', t('terminal.control'), () => { model.connect() }))
+        }
+        if (retryable) {
+          statusChildren.push(button(
+            'retry',
+            t(state.info === undefined ? 'terminal.retry' : 'terminal.reconnect'),
+            () => {
+              if (state.info === undefined) void model.refresh()
+              else model.connect()
+            },
+          ))
+        }
+        if (ended) statusChildren.push(button('new', t('terminal.new'), restartTerminal, true))
+
+        const statusRow = statusChildren.length > 0
+          ? React.createElement('div', { className: 'ht-terminal-status', role: 'status' }, ...statusChildren)
+          : null
+
+        const loadErrorRow = chunkError === null
+          ? null
+          : React.createElement('div', { className: 'ht-terminal-loaderror' },
+            React.createElement('p', { className: 'ht-terminal-loaderror-text', role: 'alert' },
+              t('terminal.loadFailed', { message: chunkError })),
+            button('retry-load', t('terminal.retryLoad'), retryLoad))
+
+        const errorRow = errorText === ''
+          ? null
+          : React.createElement('p', { className: 'ht-terminal-error', role: 'alert' },
+            t('terminal.failed', { message: errorText }))
+
+        const missingView = missing
+          ? React.createElement('div', { className: 'ht-terminal-empty' },
+            React.createElement('p', { className: 'ht-terminal-empty-text', role: 'alert' }, t('terminal.missing')),
+            button('new-terminal', t('terminal.new'), restartTerminal, true))
+          : null
+
+        const screenNode = !missing && chunkError === null && screen !== null && state.info !== undefined
+          ? React.createElement(screen, {
+            key: model.id,
+            state,
+            model,
+            visible: true,
+            label: t('terminal.title'),
+            theme,
+          })
+          : null
+
+        return React.createElement(React.Fragment, null,
+          statusRow,
+          loadErrorRow,
+          errorRow,
+          missingView,
+          screenNode)
+      }
+
+      function TerminalTabContent(props) {
+        const t = typeof props.t === 'function' ? props.t : key => key
+        const sessionId = props.sessionId
+        const themeSnapshot = props.useTheme(value => value)
+        const currentSettings = useSnapshot(settings.subscribe, settings.get)
+        const fontSize = terminalFontSizeOf(currentSettings.terminalFontSize)
+        const [screen, setScreen] = React.useState(null)
+        const [chunkLoading, setChunkLoading] = React.useState(true)
+        const [chunkError, setChunkError] = React.useState(null)
+        const [loadAttempt, setLoadAttempt] = React.useState(0)
+        const [sessionState, setSessionState] = React.useState(() => runtime.readSession(sessionId))
+
+        React.useEffect(() => {
+          let live = true
+          setChunkLoading(true)
+          setChunkError(null)
+          void (async () => {
+            try {
+              const chunk = await require.async('./client.terminal.js')
+              if (!live) return
+              if (chunk === null || chunk === undefined || typeof chunk.TerminalScreen !== 'function') {
+                throw new Error('The terminal screen export is missing.')
+              }
+              setScreen(() => chunk.TerminalScreen)
+              setChunkLoading(false)
+            } catch (error) {
+              if (!live) return
+              setChunkError(error instanceof Error ? error.message : String(error))
+              setChunkLoading(false)
+            }
+          })()
+          return () => { live = false }
+        }, [loadAttempt])
+
+        const fontTheme = React.useMemo(() => {
+          const base = themeSnapshot !== null && typeof themeSnapshot === 'object' ? themeSnapshot : {}
+          const fontSizes = base.fontSizes !== null && typeof base.fontSizes === 'object' ? base.fontSizes : {}
+          return { ...base, fontSizes: { ...fontSizes, terminal: fontSize } }
+        }, [themeSnapshot, fontSize])
+
+        const activeTab = sessionState.tabs.find(tab => tab.id === sessionState.activeId)
+          ?? sessionState.tabs[0]
+          ?? null
+
+        const selectTab = (tabId) => {
+          if (tabId === activeTab?.id) return
+          setSessionState(runtime.saveSession(sessionId, { tabs: sessionState.tabs, activeId: tabId }))
+        }
+
+        const addTab = () => {
+          const number = sessionState.tabs.reduce((max, tab) => Math.max(max, tab.number), 0) + 1
+          const tab = runtime.createTab(sessionId, number)
+          setSessionState(runtime.saveSession(sessionId, {
+            tabs: [...sessionState.tabs, tab],
+            activeId: tab.id,
+          }))
+        }
+
+        const closeTab = (tab) => {
+          const index = sessionState.tabs.findIndex(item => item.id === tab.id)
+          if (index < 0) return
+          runtime.closeTerminal(sessionId, tab)
+          const tabs = sessionState.tabs.filter(item => item.id !== tab.id)
+          let activeId = sessionState.activeId
+          if (activeId === tab.id) {
+            activeId = tabs.length === 0 ? null : tabs[Math.min(index, tabs.length - 1)].id
+          }
+          setSessionState(runtime.saveSession(sessionId, { tabs, activeId }))
+        }
+
+        const stepFontSize = (delta) => {
+          const live = terminalFontSizeOf(settings.get().terminalFontSize)
+          settings.update({ terminalFontSize: terminalFontSizeOf(live + delta) })
+        }
+
+        const retryLoad = () => { setLoadAttempt(value => value + 1) }
+
+        const tabNodes = sessionState.tabs.map((tab) => {
+          const label = t('terminal.sessionTab', { number: String(tab.number) })
+          const active = tab.id === activeTab?.id
+          return React.createElement('div', {
+            key: tab.id,
+            role: 'presentation',
+            className: 'ht-terminal-tab',
+            'data-active': active ? '' : undefined,
+          },
+          React.createElement('button', {
+            type: 'button',
+            role: 'tab',
+            'aria-selected': active,
+            tabIndex: active ? 0 : -1,
+            className: 'ht-terminal-tab-main',
+            title: label,
+            onClick: () => { selectTab(tab.id) },
+          }, label),
+          React.createElement('button', {
+            type: 'button',
+            className: 'ht-terminal-tab-close',
+            'aria-label': t('terminal.closeTab', { title: label }),
+            title: t('terminal.closeTab', { title: label }),
+            onClick: () => { closeTab(tab) },
+          }, '×'))
+        })
+
+        const addButton = React.createElement('button', {
+          type: 'button',
+          className: 'ht-terminal-tool ht-terminal-tool-plus',
+          'aria-label': t('terminal.newTab'),
+          title: t('terminal.newTab'),
+          onClick: addTab,
+        }, '+')
+
+        const fontDecrease = React.createElement('button', {
+          type: 'button',
+          className: 'ht-terminal-tool',
+          'aria-label': t('terminal.fontDecrease'),
+          title: t('terminal.fontDecrease'),
+          disabled: fontSize <= TERMINAL_FONT_SIZE_MIN,
+          onClick: () => { stepFontSize(-1) },
+        }, 'A−')
+
+        const fontIncrease = React.createElement('button', {
+          type: 'button',
+          className: 'ht-terminal-tool',
+          'aria-label': t('terminal.fontIncrease'),
+          title: t('terminal.fontIncrease'),
+          disabled: fontSize >= TERMINAL_FONT_SIZE_MAX,
+          onClick: () => { stepFontSize(1) },
+        }, 'A+')
+
+        const toolbar = React.createElement('div', { className: 'ht-terminal-toolbar' },
+          React.createElement('div', { className: 'ht-terminal-tabs-wrap' },
+            React.createElement('div', {
+              className: 'ht-terminal-tabs',
+              role: 'tablist',
+              'aria-label': t('terminal.tabsLabel'),
+            }, ...tabNodes),
+            addButton),
+          React.createElement('div', { className: 'ht-terminal-toolbar-end' },
+            fontDecrease,
+            React.createElement('span', {
+              className: 'ht-terminal-font-size',
+              title: t('terminal.fontSize'),
+              'aria-live': 'polite',
+            }, t('terminal.fontSizeValue', { size: String(fontSize) })),
+            fontIncrease))
+
+        const bodyNode = activeTab === null
+          ? React.createElement('div', { className: 'ht-terminal-empty' },
+            React.createElement('p', { className: 'ht-terminal-empty-title' }, t('terminal.emptyTitle')),
+            React.createElement('p', { className: 'ht-terminal-empty-text' }, t('terminal.emptyHint')),
+            React.createElement('button', {
+              type: 'button',
+              className: 'ht-terminal-button ht-terminal-button-primary',
+              onClick: addTab,
+            }, t('terminal.new')))
+          : React.createElement(TerminalSession, {
+            key: activeTab.viewKey,
+            sessionId,
+            tab: activeTab,
+            screen,
+            chunkLoading,
+            chunkError,
+            retryLoad,
+            t,
+            theme: fontTheme,
+          })
+
+        return React.createElement('div', {
+          className: 'ht-terminal',
+          'data-conversation-composer-overlay': '',
+          'data-harness-tweaks-terminal': '',
+        },
+        React.createElement('style', { key: 'style' }, TERMINAL_TAB_CSS),
+        React.createElement('div', { className: 'ht-terminal-inner', key: 'inner' },
+          toolbar,
+          React.createElement('div', { className: 'ht-terminal-body', key: 'body' }, bodyNode)))
+      }
+
+      return function TerminalTabView(props) {
+        const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
+        if (sessionId === '') return null
+        return React.createElement(TerminalTabContent, { ...props, key: sessionId })
+      }
+    }
+
     // ---- Workspace search ------------------------------------------------
 
     /** Id of the stylesheet the Workspace-result section owns. */
@@ -7097,7 +8166,16 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['sessions', 'uiSession', 'uiSession.sessionStatus', 'workspaces', 'slots', 'locale'],
+      inject: [
+        'sessions',
+        'uiSession',
+        'uiSession.sessionStatus',
+        'workspaces',
+        'slots',
+        'locale',
+        'webTerminals',
+        'sidebarRight',
+      ],
       /**
        * Subscribe to the published Session status, play the cues, and keep the
        * sidebar order in sync with the two switches.
@@ -7175,6 +8253,13 @@ window.__ModuleLoader__.load({
           const mcp = createMcpServersStore()
           ctx.effect(() => () => { mcp.dispose() }, 'harness-tweaks: MCP servers controller')
           const t = ctx.locale.bind(NS)
+
+          // ---- Workspace terminal tab -------------------------------------
+
+          const terminalRuntime = createConversationTerminalRuntime(ctx)
+          ctx.effect(() => terminalRuntime.install(), 'harness-tweaks: workspace terminal retention')
+          const terminalView = createTerminalTabView({ runtime: terminalRuntime, settings })
+
           const mcpFace = {
             hooks: { mcp: mcp.store },
             ensure: mcp.ensure,
@@ -7223,6 +8308,39 @@ window.__ModuleLoader__.load({
                   locale: NS,
                   inject: () => mcpFace,
                 }, detailsView)
+              } else if (!active && registration !== null) {
+                const dispose = registration
+                registration = null
+                dispose()
+              }
+            }
+            sync()
+            const unsubscribe = settings.subscribe(sync)
+            return () => {
+              unsubscribe()
+              if (registration !== null) {
+                const dispose = registration
+                registration = null
+                dispose()
+              }
+            }
+          })
+
+          // ---- Terminal view ------------------------------------------------
+
+          ctx.slots.inject('conversation.view', () => {
+            let registration = null
+            const sync = () => {
+              const active = settings.get().terminalTab !== false
+              if (!active) terminalRuntime.release()
+              if (active && registration === null) {
+                registration = ctx.slots.register({
+                  name: 'conversation.view',
+                  id: TERMINAL_VIEW_ID,
+                  order: 30,
+                  label: () => t('terminal.title'),
+                  locale: NS,
+                }, terminalView)
               } else if (!active && registration !== null) {
                 const dispose = registration
                 registration = null
