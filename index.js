@@ -20,9 +20,10 @@
  * branch roster, and an opt-in compact reading of the stored Session log
  * (instruction files, requirement-like user phrases, tool/compaction counts,
  * and the session skill catalogue). A POST route executes the fixed set of
- * simple Git actions directly; commit actions are prompts sent to the current
- * session so the agent writes the commit message. None of the read routes
- * invoke a model.
+ * Git actions directly. Commit actions start as a prompt so the agent writes
+ * the commit message, then the agent-facing `git_commit` tool sends that
+ * message to the same Host code path for staging, committing and pushing.
+ * None of the read routes invoke a model.
  *
  * The plugin page's "Control frame" switch reaches this half over a tiny
  * loopback HTTP endpoint, because the Desktop renderer and the Host do not
@@ -63,6 +64,8 @@ const MCP_TOGGLE_PATH = '/api/harness-tweaks/mcp-servers/toggle'
 const GIT_STATUS_PATH = '/api/harness-tweaks/git'
 /** Same-origin API route the browser half uses for fixed simple Git actions. */
 const GIT_ACTION_PATH = '/api/harness-tweaks/git/action'
+/** Agent tool that completes Commit / Commit + Push with a prepared message. */
+const GIT_COMMIT_TOOL = 'git_commit'
 /** Same-origin API route the browser half uses for compact Session details. */
 const SESSION_DETAILS_PATH = '/api/harness-tweaks/session-details'
 /** Loader modules that each describe one MCP server. */
@@ -519,6 +522,79 @@ function registerGitApi(ctx) {
 }
 
 /**
+ * Give the agent the same Host-side Commit and Commit + Push operations the
+ * toolbar uses. The agent writes the message; this tool stages, commits and
+ * pushes directly, without routing through the shell permission boundary.
+ * @param ctx - Host root context.
+ */
+function registerGitAgentTool(ctx) {
+  ctx.inject(['tools', 'workingDirectory'], (scope) => {
+    scope.effect(() => scope.tools.register({
+      name: GIT_COMMIT_TOOL,
+      description: 'Complete Commit or Commit + Push from the Git toolbar. Stages all uncommitted changes in the current workspace, commits them with the supplied message, and with push=true pushes the current branch to origin (setting upstream if needed, never forcing). The Host runs Git directly, without shell approval; do not stage, commit, or push through a shell for a toolbar action.',
+      parameters: {
+        type: 'object',
+        properties: {
+          message: {
+            type: 'string',
+            description: 'Complete commit message: a concise subject line, optionally a blank line and body.',
+          },
+          push: {
+            type: 'boolean',
+            description: 'Push the current branch to origin after committing; when nothing is committed, pushes existing commits only.',
+          },
+        },
+        required: ['message'],
+        additionalProperties: false,
+      },
+      output: {
+        schema: {
+          type: 'object',
+          properties: {
+            ok: { type: 'boolean' },
+            action: { type: 'string' },
+            detail: { type: 'string' },
+            code: { type: 'string' },
+            error: { type: 'string' },
+          },
+          required: ['ok', 'action'],
+          additionalProperties: false,
+        },
+        render(_args, value) {
+          const label = value.action === 'commitPush' ? 'Commit + Push' : value.action === 'commit' ? 'Commit' : value.action
+          if (value.ok === true) {
+            const detail = typeof value.detail === 'string' && value.detail !== '' ? ` ${value.detail}` : ''
+            return [{ type: 'text', text: `${label} completed.${detail}` }]
+          }
+          return [{ type: 'text', text: `${label} failed (${value.code ?? 'error'}): ${value.error ?? 'Unknown error'}` }]
+        },
+      },
+      timeoutMs: 300_000,
+      isConcurrencySafe() {
+        return false
+      },
+      async execute(args, exec) {
+        const input = args !== null && typeof args === 'object' ? args : {}
+        const action = input.push === true ? 'commitPush' : 'commit'
+        if (typeof input.message !== 'string') {
+          return { ok: false, action, code: 'invalid-commit-message', error: 'Enter a non-empty commit message.' }
+        }
+        if (exec === null || typeof exec !== 'object' || exec.agent === undefined || exec.agent === null) {
+          return { ok: false, action, code: 'no-session', error: 'The Git commit tool needs a live Session.' }
+        }
+        let cwd
+        try {
+          cwd = await scope.workingDirectory.ensure(exec.agent, exec.signal)
+        } catch {
+          return { ok: false, action, code: 'working-directory-unavailable', error: 'The working directory is unavailable.' }
+        }
+        return runGitAction(cwd, { action, message: input.message })
+      },
+    }), 'harness-tweaks: Git commit tool')
+  })
+}
+
+/**
  * Accept one Session id from a query string. The Session query service owns
  * existence and persistence checks; this only rejects clearly malformed text.
  */
@@ -643,6 +719,7 @@ function registerSessionDetails(ctx) {
 export function apply(ctx) {
   registerMcpInventory(ctx)
   registerGitApi(ctx)
+  registerGitAgentTool(ctx)
   registerSessionDetails(ctx)
 
   const desktop = process.platform === 'win32'

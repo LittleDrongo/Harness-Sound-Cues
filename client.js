@@ -119,7 +119,7 @@ window.__ModuleLoader__.load({
     const MCP_TOGGLE_URL = '/api/harness-tweaks/mcp-servers/toggle'
     /** Same-origin authenticated endpoint that summarizes the current Git work tree. */
     const GIT_STATUS_URL = '/api/harness-tweaks/git'
-    /** Same-origin authenticated endpoint that runs fixed simple Git actions. */
+    /** Same-origin authenticated endpoint that runs Host-side Git actions. */
     const GIT_ACTION_URL = '/api/harness-tweaks/git/action'
     /** Same-origin authenticated endpoint that reads compact Session facts. */
     const SESSION_DETAILS_URL = '/api/harness-tweaks/session-details'
@@ -146,7 +146,11 @@ window.__ModuleLoader__.load({
     /** Default warning lead before control, in seconds. */
     const DEFAULT_FRAME_WARNING_SECONDS = 2
 
-    /** Git actions offered by the chat toolbar, in menu order. */
+    /**
+     * Git actions offered by the chat toolbar, in menu order. `agent` actions
+     * ask the agent to write a commit message, then its git_commit tool runs
+     * the same Host operation as the `host` actions.
+     */
     const GIT_ACTIONS = [
       { id: 'init', labelKey: 'git.action.init', descriptionKey: 'git.desc.init', mode: 'host' },
       { id: 'commit', labelKey: 'git.action.commit', descriptionKey: 'git.desc.commit', promptKey: 'git.prompt.commit', mode: 'agent' },
@@ -409,7 +413,7 @@ window.__ModuleLoader__.load({
         'mcp.confirm.enable': 'Enable and run',
         'git.title': 'Git',
         'git.settings.title': 'Git actions',
-        'git.settings.description': 'Show a Git action button at the top of the chat. The main button runs the default action; the arrow opens every action. Simple actions run immediately as Git commands; Commit and Commit + Push send a prompt to the agent so it writes the commit message. Choose which actions are available here.',
+        'git.settings.description': 'Show a Git action button at the top of the chat. The main button runs the default action; the arrow opens every action. Simple actions run immediately as Git commands; for Commit and Commit + Push the agent writes the message, then the Host performs Git directly without shell approval. Choose which actions are available here.',
         'git.settings.hint': 'Choose the default action with the radio buttons in the button menu.',
         'git.action.init': 'Init',
         'git.action.commit': 'Commit',
@@ -421,8 +425,8 @@ window.__ModuleLoader__.load({
         'git.action.tagPlus': 'Tag ++',
         'git.action.switch': 'Switch',
         'git.desc.init': 'Initialize a Git repository in the current workspace.',
-        'git.desc.commit': 'Let the agent review the changes and create a commit.',
-        'git.desc.commitPush': 'Let the agent create the commit and push the current branch to origin.',
+        'git.desc.commit': 'Let the agent write the commit message; the Host creates the commit.',
+        'git.desc.commitPush': 'Let the agent write the message; the Host commits and pushes the current branch to origin.',
         'git.desc.push': 'Push existing commits when there is nothing to commit.',
         'git.desc.newBranch': 'Create and switch to a new branch.',
         'git.desc.fetch': 'Fetch updates from the remote.',
@@ -463,9 +467,9 @@ window.__ModuleLoader__.load({
         'git.actionFailed': 'Could not run {action}: {message}',
         'git.running': 'Running {action}…',
         'git.conversationUnavailable': 'The current conversation is not ready',
-        'git.prompt.base': 'Git action requested from the Harness chat toolbar. Complete it in the current workspace with the available shell tools, without asking me for details, and finish with a short result. Do not discard uncommitted work, rewrite published history, or force-push.',
-        'git.prompt.commit': 'Action: Commit. Review all uncommitted changes, write a concise and accurate commit message based on the diff, and create a commit. Do not push. If there is nothing to commit, say so and stop.',
-        'git.prompt.commitPush': 'Action: Commit + Push. Review all uncommitted changes, write a concise and accurate commit message, create a commit, and push the current branch to origin, setting the upstream if needed. If there is nothing to commit, push only existing commits. Do not force-push.',
+        'git.prompt.base': 'Git action requested from the Harness chat toolbar. Review all uncommitted changes, write a concise and accurate commit message, then complete the action by calling the git_commit tool with that message. Do not run git add, git commit, or git push through the shell: git_commit stages, commits and pushes on the Host without an approval prompt. Do not ask me for details; finish with a short result. Do not discard uncommitted work, rewrite published history, or force-push.',
+        'git.prompt.commit': 'Action: Commit. Call git_commit with the prepared message and push: false. Do not push. If there is nothing to commit, the tool reports it; stop there.',
+        'git.prompt.commitPush': 'Action: Commit + Push. Call git_commit with the prepared message and push: true. The tool stages every change, creates the commit, and pushes the current branch to origin, setting upstream if needed. If there is nothing to commit, it pushes existing commits only. Never force-push.',
         'details.title': 'Details',
         'details.settings.description': 'Compact summary of the instructions, model, Git state, tools and progress of the current Session. It reads stored Session data without calling a model.',
         'details.settings.enable': 'Show the Details tab',
@@ -669,7 +673,7 @@ window.__ModuleLoader__.load({
         'mcp.confirm.enable': 'Включить и запустить',
         'git.title': 'Git',
         'git.settings.title': 'Действия Git',
-        'git.settings.description': 'Показывать кнопку действий Git вверху окна чата. Главная кнопка запускает действие по умолчанию, стрелка открывает все действия. Простые действия выполняются сразу как Git-команды; Commit и Commit + Push отправляют запрос агенту, чтобы он сам написал сообщение коммита. Здесь можно включить или выключить ненужные действия.',
+        'git.settings.description': 'Показывать кнопку действий Git вверху окна чата. Главная кнопка запускает действие по умолчанию, стрелка открывает все действия. Простые действия выполняются сразу как Git-команды; для Commit и Commit + Push агент пишет сообщение, а затем Host сам выполняет Git без разрешения оболочки. Здесь можно включить или выключить ненужные действия.',
         'git.settings.hint': 'Действие по умолчанию выбирается радиокнопкой в меню кнопки.',
         'git.action.init': 'Init',
         'git.action.commit': 'Commit',
@@ -681,8 +685,8 @@ window.__ModuleLoader__.load({
         'git.action.tagPlus': 'Tag ++',
         'git.action.switch': 'Switch',
         'git.desc.init': 'Инициализировать Git-репозиторий в текущем рабочем пространстве.',
-        'git.desc.commit': 'Попросить агента проверить изменения и создать коммит.',
-        'git.desc.commitPush': 'Попросить агента создать коммит и отправить текущую ветку в origin.',
+        'git.desc.commit': 'Попросить агента написать сообщение коммита; коммит создаст Host.',
+        'git.desc.commitPush': 'Попросить агента написать сообщение; Host создаст коммит и отправит текущую ветку в origin.',
         'git.desc.push': 'Отправить существующие коммиты, когда коммитить нечего.',
         'git.desc.newBranch': 'Создать новую ветку и переключиться на неё.',
         'git.desc.fetch': 'Получить обновления из remote.',
@@ -723,9 +727,9 @@ window.__ModuleLoader__.load({
         'git.actionFailed': 'Не удалось выполнить {action}: {message}',
         'git.running': 'Выполняется {action}…',
         'git.conversationUnavailable': 'Текущий диалог ещё не готов',
-        'git.prompt.base': 'Действие Git запущено кнопкой в окне чата Harness. Выполни его в текущем рабочем пространстве доступными инструментами оболочки, не задавай мне уточняющих вопросов и в конце коротко сообщи результат. Не удаляй незакоммиченные изменения, не переписывай опубликованную историю и не делай force-push.',
-        'git.prompt.commit': 'Действие: Commit. Просмотри все незакоммиченные изменения, напиши краткое и точное сообщение коммита по диффу и создай коммит. Не выполняй push. Если коммитить нечего, сообщи об этом и остановись.',
-        'git.prompt.commitPush': 'Действие: Commit + Push. Просмотри все незакоммиченные изменения, напиши краткое и точное сообщение коммита, создай коммит и отправь текущую ветку в origin, при необходимости задав upstream. Если коммитить нечего, отправь только существующие коммиты. Не делай force-push.',
+        'git.prompt.base': 'Действие Git запущено кнопкой в окне чата Harness. Просмотри все незакоммиченные изменения, подготовь краткое и точное сообщение коммита и заверши действие вызовом инструмента git_commit с этим сообщением. Не запускай git add, git commit или git push через оболочку: git_commit сам добавит изменения, создаст коммит и выполнит push на Host без запроса разрешения. Не задавай мне уточняющих вопросов и в конце коротко сообщи результат. Не удаляй незакоммиченные изменения, не переписывай опубликованную историю и не делай force-push.',
+        'git.prompt.commit': 'Действие: Commit. Вызови git_commit с подготовленным сообщением и push: false. Push не выполняй. Если коммитить нечего, инструмент сообщит об этом — остановись.',
+        'git.prompt.commitPush': 'Действие: Commit + Push. Вызови git_commit с подготовленным сообщением и push: true. Инструмент добавит все изменения, создаст коммит и отправит текущую ветку в origin, при необходимости задав upstream. Если коммитить нечего, он отправит только существующие коммиты. Не делай force-push.',
         'details.title': 'Детали',
         'details.settings.description': 'Компактная сводка об инструкциях, модели, состоянии Git, инструментах и ходе текущей сессии. Читает уже сохранённые данные сессии, без обращения к модели.',
         'details.settings.enable': 'Показывать вкладку «Детали»',
@@ -929,7 +933,7 @@ window.__ModuleLoader__.load({
         'mcp.confirm.enable': '启用并运行',
         'git.title': 'Git',
         'git.settings.title': 'Git 操作',
-        'git.settings.description': '在聊天顶部显示 Git 操作按钮。主按钮执行默认操作，箭头打开全部操作。简单操作会立即作为 Git 命令执行；Commit 和 Commit + Push 会把请求发送给代理，让它自己编写提交信息。可在此启用或停用不需要的操作。',
+        'git.settings.description': '在聊天顶部显示 Git 操作按钮。主按钮执行默认操作，箭头打开全部操作。简单操作会立即作为 Git 命令执行；Commit 和 Commit + Push 由代理编写提交信息，随后 Host 直接执行 Git，无需 shell 审批。可在此启用或停用不需要的操作。',
         'git.settings.hint': '在按钮菜单中用单选按钮选择默认操作。',
         'git.action.init': 'Init',
         'git.action.commit': 'Commit',
@@ -941,8 +945,8 @@ window.__ModuleLoader__.load({
         'git.action.tagPlus': 'Tag ++',
         'git.action.switch': 'Switch',
         'git.desc.init': '在当前工作区初始化 Git 仓库。',
-        'git.desc.commit': '让代理检查更改并创建提交。',
-        'git.desc.commitPush': '让代理创建提交并把当前分支推送到 origin。',
+        'git.desc.commit': '让代理编写提交信息，由 Host 创建提交。',
+        'git.desc.commitPush': '让代理编写提交信息，由 Host 提交并把当前分支推送到 origin。',
         'git.desc.push': '没有可提交内容时推送已有提交。',
         'git.desc.newBranch': '创建并切换到新分支。',
         'git.desc.fetch': '从远程获取更新。',
@@ -983,9 +987,9 @@ window.__ModuleLoader__.load({
         'git.actionFailed': '无法执行 {action}：{message}',
         'git.running': '正在执行 {action}…',
         'git.conversationUnavailable': '当前对话尚未就绪',
-        'git.prompt.base': '这是从 Harness 聊天窗口的工具栏发起的 Git 操作。请使用可用的 shell 工具在当前工作区完成它，不要向我询问细节，并在最后简要说明结果。不要丢弃未提交的更改、改写已发布的历史或强制推送。',
-        'git.prompt.commit': '操作：Commit。检查所有未提交的更改，根据差异写一条简洁准确的提交信息并创建提交。不要 push。如果没有可提交的内容，请说明并停止。',
-        'git.prompt.commitPush': '操作：Commit + Push。检查所有未提交的更改，写一条简洁准确的提交信息并创建提交，然后把当前分支推送到 origin，必要时设置 upstream。如果没有可提交的内容，只推送已有提交。不要强制推送。',
+        'git.prompt.base': '这是从 Harness 聊天窗口的工具栏发起的 Git 操作。请检查所有未提交的更改，准备一条简洁准确的提交信息，然后调用 git_commit 工具并传入该信息以完成操作。不要通过 shell 运行 git add、git commit 或 git push：git_commit 会在 Host 上暂存、提交并推送，不会触发审批。不要向我询问细节，并在最后简要说明结果。不要丢弃未提交的更改、改写已发布的历史或强制推送。',
+        'git.prompt.commit': '操作：Commit。调用 git_commit 并传入准备的信息和 push: false。不要 push。如果没有可提交的内容，工具会报告，此时请停止。',
+        'git.prompt.commitPush': '操作：Commit + Push。调用 git_commit 并传入准备的信息和 push: true。工具会暂存所有更改、创建提交，并把当前分支推送到 origin，必要时设置 upstream。如果没有可提交的内容，只推送已有提交。不要强制推送。',
         'details.title': '详情',
         'details.settings.description': '当前会话的指令、模型、Git 状态、工具和进度的紧凑摘要。直接读取已保存的会话数据，不调用模型。',
         'details.settings.enable': '显示“详情”标签页',

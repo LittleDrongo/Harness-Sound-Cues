@@ -3,10 +3,10 @@
  *
  * The Web page only knows the Session's working directory. This module answers
  * read questions (dirty/ahead, origin, branches) and executes the fixed set of
- * non-commit Git actions directly on the Host. Commit actions remain agent
- * prompts so the model can write the commit message. Git is invoked directly
- * (never through a shell), arguments are fixed or validated, and file contents
- * never leave the Host.
+ * Git actions directly on the Host. The agent prepares a commit message; the
+ * Host stages, commits and (for Commit + Push) pushes without a shell approval.
+ * Git is invoked directly (never through a shell), arguments are fixed or
+ * validated, and file contents never leave the Host.
  */
 import { execFile } from 'node:child_process'
 import { statSync } from 'node:fs'
@@ -20,10 +20,14 @@ const GIT_TIMEOUT_MS = 8000
 const GIT_ACTION_TIMEOUT_MS = 120_000
 /** Enough for a large branch roster without letting one call exhaust memory. */
 const GIT_MAX_BUFFER = 4 * 1024 * 1024
+/** Longest agent-prepared commit message accepted by a commit action. */
+const MAX_COMMIT_MESSAGE_LENGTH = 5000
 /** Marker Git writes for a detached HEAD in `git status --branch`. */
 const DETACHED_HEAD = '(detached)'
-/** Direct actions the browser may request from the Host. */
-const DIRECT_GIT_ACTIONS = new Set(['init', 'fetch', 'pull', 'push', 'newBranch', 'switch', 'tagPlus'])
+/** Direct actions the browser or the agent may request from the Host. */
+const DIRECT_GIT_ACTIONS = new Set([
+  'init', 'fetch', 'pull', 'push', 'newBranch', 'switch', 'tagPlus', 'commit', 'commitPush',
+])
 /** Remember the last raw diagnostic logged for one directory, to avoid poll spam. */
 const lastFailureLog = new Map()
 
@@ -157,6 +161,43 @@ function actionFailure(action, code, message) {
 /** Build a successful action result. */
 function actionSuccess(action, detail = '') {
   return detail === '' ? { ok: true, action } : { ok: true, action, detail }
+}
+
+/**
+ * Normalize and validate the commit message prepared by the agent.
+ * @param value - candidate message.
+ * @returns the message, or an empty string when it is unsuitable for Git.
+ */
+export function normalizeCommitMessage(value) {
+  if (typeof value !== 'string') return ''
+  const message = value.replace(/\r\n?/gu, '\n').trim()
+  if (message === '' || message.length > MAX_COMMIT_MESSAGE_LENGTH) return ''
+  if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u.test(message)) return ''
+  return message
+}
+
+/**
+ * Push the checked-out branch to origin, setting its upstream when needed.
+ * @param cwd - validated working directory inside the repository.
+ * @param action - action id for a failed result.
+ * @returns either the completed Git result or a failed action.
+ */
+async function pushCurrentBranch(cwd, action) {
+  const upstream = await runGit(cwd, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
+  if (upstream.ok && upstream.stdout.trim() !== '') {
+    return { result: await runGit(cwd, ['push'], GIT_ACTION_TIMEOUT_MS) }
+  }
+  const origin = await runGit(cwd, ['remote', 'get-url', 'origin'])
+  if (!origin.ok) {
+    if (origin.notFound) {
+      return { failure: actionFailure(action, 'git-not-found', 'Git is not installed or not found in PATH.') }
+    }
+    if (origin.timedOut) {
+      return { failure: actionFailure(action, 'git-timeout', 'The Git command timed out.') }
+    }
+    return { failure: actionFailure(action, 'no-origin', 'No origin remote is configured and the branch has no upstream.') }
+  }
+  return { result: await runGit(cwd, ['push', '-u', 'origin', 'HEAD'], GIT_ACTION_TIMEOUT_MS) }
 }
 
 /** Turn a failed Git command into a user-facing action failure. */
@@ -422,10 +463,52 @@ export function incrementTagName(tag) {
 }
 
 /**
- * Run one fixed, non-commit Git action requested by the browser toolbar.
+ * Stage every uncommitted change, commit it with the agent-prepared message,
+ * and optionally push. A clean tree is not an error: Commit reports that there
+ * is nothing to commit, while Commit + Push still pushes existing commits.
+ * @param cwd - validated working directory inside the repository.
+ * @param action - `commit` or `commitPush`.
+ * @param payload - parsed request carrying the prepared message.
+ * @returns a structured success or bounded failure.
+ */
+async function runCommitAction(cwd, action, payload) {
+  const message = normalizeCommitMessage(payload.message)
+  if (message === '') {
+    return actionFailure(action, 'invalid-commit-message', 'Enter a non-empty commit message.')
+  }
+  const status = await runGit(cwd, ['status', '--porcelain=v1', '--untracked-files=normal'])
+  if (!status.ok) return gitActionResultError(action, status)
+  let commitHash = ''
+  if (status.stdout.trim() !== '') {
+    const staged = await runGit(cwd, ['add', '-A'], GIT_ACTION_TIMEOUT_MS)
+    if (!staged.ok) return gitActionResultError(action, staged)
+    const committed = await runGit(cwd, ['commit', '-m', message], GIT_ACTION_TIMEOUT_MS)
+    if (!committed.ok) return gitActionResultError(action, committed)
+    const head = await runGit(cwd, ['rev-parse', '--short', 'HEAD'])
+    if (head.ok) commitHash = head.stdout.trim()
+  }
+  if (action === 'commit') {
+    return actionSuccess(action, commitHash === '' ? 'Nothing to commit' : commitHash)
+  }
+  const pushed = await pushCurrentBranch(cwd, action)
+  const pushFailure = pushed.failure !== undefined
+    ? pushed.failure
+    : pushed.result.ok ? null : gitActionResultError(action, pushed.result)
+  if (pushFailure !== null) {
+    if (commitHash === '') return pushFailure
+    return {
+      ...pushFailure,
+      error: `Commit ${commitHash} created locally, but push failed: ${pushFailure.error}`,
+    }
+  }
+  return actionSuccess(action, commitHash === '' ? 'Nothing to commit; pushed existing commits' : commitHash)
+}
+
+/**
+ * Run one fixed Git action requested by the browser toolbar or the agent tool.
  *
- * All arguments are either fixed here or validated. Commit actions are not
- * accepted: those stay in the conversation so the agent writes the message.
+ * All arguments are either fixed here or validated. Commit actions use the
+ * message the agent prepared; the tool and the browser action share this code.
  * @param cwdValue - browser-supplied Session working directory.
  * @param request - parsed action payload.
  * @returns a structured success or bounded failure.
@@ -456,6 +539,10 @@ export async function runGitAction(cwdValue, request) {
   const repoFailure = await requireGitRepo(cwd, action)
   if (repoFailure !== null) return repoFailure
 
+  if (action === 'commit' || action === 'commitPush') {
+    return runCommitAction(cwd, action, payload)
+  }
+
   switch (action) {
     case 'fetch': {
       const result = await runGit(cwd, ['fetch', '--all'], GIT_ACTION_TIMEOUT_MS)
@@ -466,24 +553,9 @@ export async function runGitAction(cwdValue, request) {
       return result.ok ? actionSuccess(action) : gitActionResultError(action, result)
     }
     case 'push': {
-      const upstream = await runGit(cwd, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
-      let result
-      if (upstream.ok && upstream.stdout.trim() !== '') {
-        result = await runGit(cwd, ['push'], GIT_ACTION_TIMEOUT_MS)
-      } else {
-        const origin = await runGit(cwd, ['remote', 'get-url', 'origin'])
-        if (!origin.ok) {
-          if (origin.notFound) {
-            return actionFailure(action, 'git-not-found', 'Git is not installed or not found in PATH.')
-          }
-          if (origin.timedOut) {
-            return actionFailure(action, 'git-timeout', 'The Git command timed out.')
-          }
-          return actionFailure(action, 'no-origin', 'No origin remote is configured and the branch has no upstream.')
-        }
-        result = await runGit(cwd, ['push', '-u', 'origin', 'HEAD'], GIT_ACTION_TIMEOUT_MS)
-      }
-      return result.ok ? actionSuccess(action) : gitActionResultError(action, result)
+      const pushed = await pushCurrentBranch(cwd, action)
+      if (pushed.failure !== undefined) return pushed.failure
+      return pushed.result.ok ? actionSuccess(action) : gitActionResultError(action, pushed.result)
     }
     case 'newBranch': {
       const name = branchArgument(payload.name)
