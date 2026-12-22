@@ -5045,6 +5045,14 @@ window.__ModuleLoader__.load({
         min-height: 0;
         margin-inline: auto;
       }
+      /* Conversation hides its width handles while a composer-overlay view is
+         shown. The Terminal screen uses that mode but keeps the same centered
+         content column as Chat, so restore both handles here. They stay the
+         built-in controls: dragging updates the shared Chat width variable and
+         persists it under the same localStorage key as Chat. */
+      [data-conversation-content]:has([data-harness-tweaks-terminal]) [data-width-handle][data-side] {
+        display: block;
+      }
       .ht-terminal-toolbar {
         display: flex;
         flex: none;
