@@ -1,6 +1,6 @@
 {
   "name": "@local/harness-tweaks",
-  "version": "3.10.0",
+  "version": "3.11.0",
   "private": true,
   "description": "A set of small Harness client tweaks: sound cues, recency auto-sort, Workspace search results, an MCP server quick-view panel with on/off switches, an agent-control frame, a Git action toolbar in the chat header, a compact Details view, a multi-session workspace Terminal view with adjustable font size and content width, a slash command button in the composer, and a pinned active-message bar at the top of Chat.",
   "type": "module",

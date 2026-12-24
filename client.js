@@ -2931,9 +2931,6 @@ window.__ModuleLoader__.load({
 
     // ---- Git chat toolbar ------------------------------------------------
 
-    /** Toolbar placement while no tab strip is present. */
-    const GIT_PLACEMENT_IDLE = { pinned: false, top: 0, right: 0, compact: false }
-
     /** CSS for the header Git split button and its portaled popover. */
     const GIT_TOOLBAR_CSS = `
       .ht-git {
@@ -3051,8 +3048,6 @@ window.__ModuleLoader__.load({
         .ht-git-label { display: none; }
         .ht-git-main { padding: 0 6px; }
       }
-      .ht-git[data-compact='true'] .ht-git-label { display: none; }
-      .ht-git[data-compact='true'] .ht-git-main { padding: 0 6px; }
       .ht-git-popover {
         position: fixed;
         z-index: 1000;
@@ -3688,9 +3683,7 @@ window.__ModuleLoader__.load({
         const [sending, setSending] = React.useState(null)
         const [notice, setNotice] = React.useState(null)
         const [branches, setBranches] = React.useState({ loading: false, error: null, repo: null, branches: [] })
-        const [placement, setPlacement] = React.useState(GIT_PLACEMENT_IDLE)
         const rootRef = React.useRef(null)
-        const slotRef = React.useRef(null)
         const menuRef = React.useRef(null)
         const arrowRef = React.useRef(null)
         const mainButtonRef = React.useRef(null)
@@ -3715,48 +3708,6 @@ window.__ModuleLoader__.load({
           const top = rect.bottom + 6
           const maxHeight = Math.max(160, window.innerHeight - top - 12)
           return { top, left, width, maxHeight }
-        }, [])
-
-        /**
-         * Anchor the split button to the right end of the Session's view-tab
-         * row. The row has no public extension slot, so the trigger is moved to
-         * the document portal and overlaid there; without a tab strip it stays
-         * in the normal utilities flow.
-         */
-        const syncPlacement = React.useCallback(() => {
-          const slot = slotRef.current
-          const header = slot === null ? null : slot.closest('header')
-          const trigger = rootRef.current
-          if (header === null || trigger === null) {
-            setPlacement(previous => (previous.pinned ? GIT_PLACEMENT_IDLE : previous))
-            return
-          }
-          const tabList = header.querySelector('[data-conversation-tabs]')
-          const row = tabList === null ? null : tabList.parentElement
-          if (tabList === null || row === null) {
-            setPlacement(previous => (previous.pinned ? GIT_PLACEMENT_IDLE : previous))
-            return
-          }
-          const rowRect = row.getBoundingClientRect()
-          const firstTab = tabList.querySelector('[role="tab"]')
-          const tabRect = firstTab === null ? tabList.getBoundingClientRect() : firstTab.getBoundingClientRect()
-          if (rowRect.width <= 0 || rowRect.height <= 0 || tabRect.height <= 0) {
-            setPlacement(previous => (previous.pinned ? GIT_PLACEMENT_IDLE : previous))
-            return
-          }
-          const triggerHeight = trigger.getBoundingClientRect().height || 26
-          const top = tabRect.top + tabRect.height / 2 - triggerHeight / 2
-          const right = Math.max(0, document.documentElement.clientWidth - rowRect.right)
-          const compact = rowRect.width < 540
-          setPlacement(previous => {
-            if (
-              previous.pinned
-              && Math.abs(previous.top - top) < 0.5
-              && Math.abs(previous.right - right) < 0.5
-              && previous.compact === compact
-            ) return previous
-            return { pinned: true, top, right, compact }
-          })
         }, [])
 
         /** Queue focus return to the split button unless the reader moved it elsewhere. */
@@ -4016,7 +3967,7 @@ window.__ModuleLoader__.load({
             window.removeEventListener('resize', place)
             window.removeEventListener('scroll', place, true)
           }
-        }, [open, measure, placement.pinned, placement.top, placement.right, placement.compact])
+        }, [open, measure])
 
         React.useEffect(() => {
           if (!open) return undefined
@@ -4117,30 +4068,7 @@ window.__ModuleLoader__.load({
           setPosition(null)
           setNotice(null)
           pendingTriggerFocusRef.current = null
-          setPlacement(previous => (previous.pinned ? GIT_PLACEMENT_IDLE : previous))
         }, [hidden])
-
-        React.useLayoutEffect(() => {
-          if (hidden) return undefined
-          const slot = slotRef.current
-          if (slot === null) return undefined
-          const header = slot.closest('header')
-          syncPlacement()
-          if (header === null) return undefined
-          let observer = null
-          if (typeof ResizeObserver === 'function') {
-            observer = new ResizeObserver(() => { syncPlacement() })
-            observer.observe(header)
-          }
-          const onViewport = () => { syncPlacement() }
-          window.addEventListener('resize', onViewport)
-          window.addEventListener('scroll', onViewport, { passive: true })
-          return () => {
-            if (observer !== null) observer.disconnect()
-            window.removeEventListener('resize', onViewport)
-            window.removeEventListener('scroll', onViewport)
-          }
-        }, [hidden, sessionId, syncPlacement])
 
         if (hidden) return null
 
@@ -4448,15 +4376,6 @@ window.__ModuleLoader__.load({
           'aria-label': t('git.title'),
           'data-open': open ? 'true' : 'false',
           'data-harness-tweaks-git': '',
-          'data-compact': placement.pinned && placement.compact ? 'true' : undefined,
-          style: placement.pinned
-            ? {
-              position: 'fixed',
-              top: placement.top,
-              right: placement.right,
-              zIndex: 5,
-            }
-            : undefined,
         },
         React.createElement('button', {
           type: 'button',
@@ -4511,7 +4430,6 @@ window.__ModuleLoader__.load({
           'aria-live': 'polite',
           'aria-atomic': 'true',
         }, runningLabel))
-        if (placement.pinned) overlay.unshift(trigger)
         const overlayNode = overlay.length === 0
           ? null
           : DocumentPortal !== null
@@ -4522,9 +4440,8 @@ window.__ModuleLoader__.load({
           React.createElement('style', { key: 'style' }, GIT_TOOLBAR_CSS),
           React.createElement('span', {
             key: 'slot',
-            ref: slotRef,
             className: 'ht-git-slot',
-          }, placement.pinned ? null : trigger),
+          }, trigger),
           overlayNode)
       }
     }
@@ -8299,7 +8216,8 @@ window.__ModuleLoader__.load({
           ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
             name: 'conversation.session.header.utilities',
             id: 'harness-tweaks-git',
-            order: 10,
+            // Left of the built-in session-panel toggle (order -10).
+            order: -20,
             label: () => t('git.title'),
             locale: NS,
           }, gitToolbar))
